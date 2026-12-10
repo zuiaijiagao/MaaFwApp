@@ -259,6 +259,8 @@ class RunForegroundService : Service() {
             lastPostedPhase = state.phase
             lastNotifiedStatus = status
             notify(buildNotification(state, status))
+            }
+            }
 
     /**
      * PI 声明 `display: notification` 的模板消息走系统通知
