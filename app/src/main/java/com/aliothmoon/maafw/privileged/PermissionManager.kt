@@ -73,8 +73,15 @@ class PermissionManager(
      */
     @OptIn(ExperimentalCoroutinesApi::class)
     override val serviceState: StateFlow<PrivilegedServiceState> = ActiveSlotProvider.flow
-        .flatMapLatest { RemoteServiceManager.portFor(it).serviceState }
-        .stateIn(scope, SharingStarted.Eagerly, PrivilegedServiceState.Disconnected)
+        .flatMapLatest { slot ->
+            // portFor 会顺手把这一路的连接器造出来（warmUp）。这个属性在构造期就要赋值，
+            // 而 DI 建 PermissionManager 时 RemoteServiceManager 的 backendProvider 还没注入，
+            // 真去造连接器会在启动那一刻抛异常闪退——所以拿不到就退化成「未连接」，等真的订阅再说
+            val port = runCatching { RemoteServiceManager.portOrNull(slot) }.getOrNull()
+            port?.serviceState ?: flowOf(PrivilegedServiceState.Disconnected)
+        }
+        // Lazily 而不是 Eagerly：没人订阅就不启动，别在构造期碰连接器
+        .stateIn(scope, SharingStarted.Lazily, PrivilegedServiceState.Disconnected)
 
     /**
      * 看门狗状态：service 连上时 2s 轮询 RemoteService.watchdogState()，断开回 IDLE。
@@ -124,7 +131,7 @@ class PermissionManager(
 
     private val serviceConnected: StateFlow<Boolean> = serviceState
         .map { it == PrivilegedServiceState.Connected }
-        .stateIn(scope, SharingStarted.Eagerly, false)
+        .stateIn(scope, SharingStarted.Lazily, false)
 
     private val _systemPermissions = MutableStateFlow(readSystemPermissions())
     override val systemPermissions: StateFlow<SystemPermissionState> = _systemPermissions.asStateFlow()

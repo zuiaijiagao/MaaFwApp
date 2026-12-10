@@ -93,6 +93,9 @@ object RemoteServiceManager : PrivilegedServicePort {
      */
     fun portFor(slot: Int): SlotServiceHandle = slots.port(slot)
 
+    /** 已经建过的那一路；没有就返回 null，不会顺手造连接器 */
+    fun portOrNull(slot: Int): SlotServiceHandle? = slots.portOrNull(slot)
+
     /** 切换「当前虚拟屏」；只影响门面与界面，已连着的其它路不受影响 */
     fun switchActive(slot: Int) = slots.switchActive(slot)
 
