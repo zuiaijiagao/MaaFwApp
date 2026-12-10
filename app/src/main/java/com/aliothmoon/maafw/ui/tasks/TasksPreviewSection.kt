@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -240,6 +242,12 @@ private fun WatchdogStatusBadge(status: PreviewBadgeStatus, modifier: Modifier =
     }
 }
 
+/** 左黑带上那条隐形手势区宽度；虚拟屏画面居中，黑边通常比这更宽 */
+private val SwipeBandWidth = 40.dp
+
+/** 滑过这么多才算翻页，防手滑 */
+private val SwipeThreshold = 48.dp
+
 /**
  * 全屏宿主；与内嵌卡片共用同一份 movableContent
  *
@@ -252,6 +260,9 @@ internal fun FullscreenPreview(
     onExit: () -> Unit,
     onTouch: (x: Int, y: Int, action: PreviewTouchAction, contact: Int) -> Unit,
     content: @Composable () -> Unit,
+    /** 左黑带上滑/下滑切屏；多开关着时给 null，这一条从不出现 */
+    onSwipeNext: (() -> Unit)? = null,
+    onSwipePrev: (() -> Unit)? = null,
 ) {
     val activity = LocalContext.current.findActivity()
 
@@ -289,6 +300,32 @@ internal fun FullscreenPreview(
             contentAlignment = Alignment.Center,
         ) {
             content()
+        }
+        if (onSwipeNext != null || onSwipePrev != null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .fillMaxHeight()
+                    .width(SwipeBandWidth)
+                    .pointerInput(Unit) {
+                        val threshold = SwipeThreshold.toPx()
+                        var total = 0f
+                        detectVerticalDragGestures(
+                            onDragStart = { total = 0f },
+                            onDragEnd = {
+                                when {
+                                    total <= -threshold -> onSwipeNext?.invoke()
+                                    total >= threshold -> onSwipePrev?.invoke()
+                                }
+                            },
+                            onDragCancel = { total = 0f },
+                            onVerticalDrag = { change, amount ->
+                                total += amount
+                                change.consume()
+                            },
+                        )
+                    },
+            )
         }
         IconButton(
             onClick = onExit,
