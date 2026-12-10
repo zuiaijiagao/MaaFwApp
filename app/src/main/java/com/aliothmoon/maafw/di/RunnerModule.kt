@@ -26,6 +26,7 @@ import com.aliothmoon.maafw.runner.FocusDispatcher
 import com.aliothmoon.maafw.runner.GameFpsHook
 import com.aliothmoon.maafw.runner.GameFpsWatcher
 import com.aliothmoon.maafw.runner.RemoteGameFpsReader
+import com.aliothmoon.maafw.overlay.screensaver.RefCountScreenSaver
 import com.aliothmoon.maafw.telemetry.TelemetryController
 import com.aliothmoon.maafw.telemetry.TelemetryHook
 import com.aliothmoon.maafw.runner.ForegroundModePrecheck
@@ -34,6 +35,7 @@ import com.aliothmoon.maafw.runner.PrivilegedConnectHook
 import com.aliothmoon.maafw.runner.OverlayClearHook
 import com.aliothmoon.maafw.runner.KeepAliveHook
 import com.aliothmoon.maafw.runner.MaaFrameworkRunnerPort
+import com.aliothmoon.maafw.runner.MultiRunCoordinator
 import com.aliothmoon.maafw.runner.NotificationHook
 import com.aliothmoon.maafw.runner.PreviewPort
 import com.aliothmoon.maafw.runner.PrivilegedFocusContentResolver
@@ -67,6 +69,9 @@ import org.koin.core.qualifier.named
 import org.koin.dsl.module
 
 val runnerModule = module {
+    // 多开总控：每块虚拟屏各一套运行件，按点击顺序间隔 1 秒启动，跑完即断
+    single { MultiRunCoordinator(get(named<AppCoroutineScope>())) }
+
     // StubRunnerPort 保留给测试与 Preview，不再进 DI
     single<RunnerPort> {
         val context = androidContext()
@@ -154,10 +159,13 @@ val runnerModule = module {
 
     single<RunScreenSaver> {
         val manager = get<ScreenSaverOverlayManager>()
-        object : RunScreenSaver {
-            override suspend fun show(): ScreenSaverShow = manager.show()
-            override suspend fun hide() = manager.hide()
-        }
+        // 遮罩只有一份，多屏同时盖时要按引用计数：谁最后收工谁撤
+        RefCountScreenSaver(
+            object : RunScreenSaver {
+                override suspend fun show(): ScreenSaverShow = manager.show()
+                override suspend fun hide() = manager.hide()
+            },
+        )
     }
 
     single<DisplayHazardProbe> { SystemDisplayHazardProbe(androidContext(), get()) }

@@ -1,0 +1,219 @@
+package com.aliothmoon.maafw.runner
+
+import com.aliothmoon.maafw.config.ActiveSlotProvider
+import com.aliothmoon.maafw.domain.RunConfigurationId
+import com.aliothmoon.maafw.privileged.RemoteServiceManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import timber.log.Timber
+import java.util.concurrent.ConcurrentHashMap
+
+/** 一块屏在本次多开里的处境 */
+enum class SlotRunPhase {
+    /** 没跑过，或已停止 */
+    Idle,
+    Starting,
+    Running,
+    Finished,
+    Failed,
+}
+
+/**
+ * 多块虚拟屏一起跑的总控
+ *
+ * 界面勾选几块屏，按**点击顺序**逐块启动，块间隔 [START_INTERVAL_MS]：同一时刻拉起多个
+ * 进程会让 Shizuku 的 newProcess 互相排队，间隔一下比一次全上更快也更稳。
+ *
+ * 每块屏跑完即断开它那一路（任务结束时用户不指望它还在后台占着虚拟屏），
+ * 但**不**动其它还在跑的屏。
+ *
+ * 不开多开时这个类不会被用到：单块屏仍走上游 SessionViewModel 那条路。
+ */
+class MultiRunCoordinator(
+    private val scope: CoroutineScope,
+) {
+
+    private val sessions = ConcurrentHashMap<Int, SlotRunSession>()
+    private val watchers = ConcurrentHashMap<Int, Job>()
+
+    private val _phases = MutableStateFlow<Map<Int, SlotRunPhase>>(emptyMap())
+    val phases: StateFlow<Map<Int, SlotRunPhase>> = _phases.asStateFlow()
+
+    /** 界面里被勾上的屏，顺序即点击顺序 */
+    private val _selection = MutableStateFlow<List<Int>>(emptyList())
+    val selection: StateFlow<List<Int>> = _selection.asStateFlow()
+
+    private var startJob: Job? = null
+
+    /** 定时批量启动正在逐块投递：防止上一条定时没投完又叠一条 */
+    private var batching = false
+
+    /** 取某块屏的运行件；第一次取会组装它那套 RunnerPort / 预览 / 日志 / 通知 */
+    fun session(slot: Int): SlotRunSession =
+        sessions.computeIfAbsent(slot) { SlotRunSessionFactory.create(it) }
+
+    /**
+     * 某块屏的帧率流
+     *
+     * 还没组装过的那块屏返回一条恒为 null 的流：网格页先画出来、跑起来才有数，
+     * 不能为了显示角标提前把整套路机器件组出来
+     */
+    fun fpsOf(slot: Int): StateFlow<Float?> = sessions[slot]?.fps ?: EMPTY_FPS
+
+    /**
+     * 勾选或取消一块屏
+     *
+     * @return 勾选后的顺序；界面用它渲染分段条与「开始」按钮的计数
+     */
+    fun toggleSelection(slot: Int): List<Int> {
+        val next = _selection.value.toMutableList()
+        if (!next.remove(slot)) next.add(slot)
+        _selection.value = next
+        return next
+    }
+
+    fun clearSelection() {
+        _selection.value = emptyList()
+    }
+
+    /** 没勾任何屏时只跑当前这块，与「点开始任务」的原意一致 */
+    fun startSelection(slots: List<Int> = _selection.value.ifEmpty { listOf(ActiveSlotProvider.current) }) {
+        if (startJob?.isActive == true) {
+            Timber.i("multi-run already starting, ignore")
+            return
+        }
+        val ordered = slots.distinct()
+        startJob = scope.launch {
+            ordered.forEachIndexed { index, slot ->
+                if (index > 0) delay(START_INTERVAL_MS)
+                launchSlot(slot, RunTrigger.Batch)
+            }
+        }
+    }
+
+    /**
+     * 定时用：按给定顺序逐块拉起，块间 [intervalMs]，返回每块屏的结局
+     *
+     * 每块屏跑它自己当前激活的配置（launcher 绑定的是该屏的配置库视图）；
+     * 失败只影响自己这一块，调用方据此写触发日志
+     */
+    suspend fun startBatch(
+        slots: List<Int>,
+        trigger: RunTrigger,
+        intervalMs: Long,
+        /** 每块屏的配置；没给的屏跑自己当前激活的那份 */
+        configurationIds: Map<Int, RunConfigurationId> = emptyMap(),
+        /** 已置 startNow 的信号：定时这条路没有倒计时窗口，别再每块都等 30 秒 */
+        signals: RunSignals = RunSignals(),
+        whenBusy: WhenBusy = WhenBusy.Reject,
+    ): Map<Int, SlotRunPhase> {
+        if (batching) {
+            Timber.i("multi-run batch already starting, ignore")
+            return emptyMap()
+        }
+        batching = true
+        try {
+            val ordered = slots.distinct()
+            val results = LinkedHashMap<Int, SlotRunPhase>()
+            ordered.forEachIndexed { index, slot ->
+                if (index > 0) delay(intervalMs)
+                results[slot] = launchSlot(slot, trigger, signals, whenBusy, configurationIds[slot])
+            }
+            return results
+        } finally {
+            batching = false
+        }
+    }
+
+    private suspend fun launchSlot(
+        slot: Int,
+        trigger: RunTrigger,
+        signals: RunSignals = RunSignals(),
+        whenBusy: WhenBusy = WhenBusy.Reject,
+        configurationId: RunConfigurationId? = null,
+    ): SlotRunPhase {
+        val session = session(slot)
+        _phases.update { it + (slot to SlotRunPhase.Starting) }
+        // 批量开跑没有逐块确认的环节：用 Batch 触发，提醒性的前置检查照跑并记进日志，
+        // 不会再因为「要不要继续」直接把这屏标成失败
+        val result = session.launcher.launch(
+            trigger,
+            configurationId = configurationId,
+            whenBusy = whenBusy,
+            signals = signals,
+        )
+        if (result !is RunLaunchResult.Started) {
+            _phases.update { it + (slot to SlotRunPhase.Failed) }
+            Timber.w("virtual screen %d rejected: %s", slot, result)
+            return SlotRunPhase.Failed
+        }
+        _phases.update { it + (slot to SlotRunPhase.Running) }
+        watchFinish(session)
+        return SlotRunPhase.Running
+    }
+
+    /** 跑完即断开这一路；只收自己那块屏，不影响其它仍在跑的 */
+    private fun watchFinish(session: SlotRunSession) {
+        watchers.remove(session.slot)?.cancel()
+        watchers[session.slot] = scope.launch {
+            session.runnerPort.state.first { !it.phase.isBusy }
+            _phases.update { it + (session.slot to SlotRunPhase.Finished) }
+            RemoteServiceManager.releaseSlot(session.slot)
+            // session 留着不丢：它手上那张预览面还在网格页上贴着，丢了就等于把 Surface 丢给
+            // 一个没人再调用的端口。下次启动复用同一套运行件，也省掉一次重组
+            watchers.remove(session.slot)
+        }
+    }
+
+    fun stopSlot(slot: Int) {
+        watchers.remove(slot)?.cancel()
+        val session = sessions[slot]
+        if (session == null) {
+            _phases.update { it + (slot to SlotRunPhase.Idle) }
+            RemoteServiceManager.releaseSlot(slot)
+            return
+        }
+        scope.launch {
+            runCatching { session.runnerPort.stop() }
+                .onFailure { Timber.w(it, "stop virtual screen %d failed", slot) }
+            RemoteServiceManager.releaseSlot(slot)
+            sessions.remove(slot)
+            _phases.update { it + (slot to SlotRunPhase.Idle) }
+        }
+    }
+
+    fun stopAll() {
+        startJob?.cancel()
+        startJob = null
+        sessions.keys.toList().forEach(::stopSlot)
+    }
+
+    fun phaseOf(slot: Int): SlotRunPhase = _phases.value[slot] ?: SlotRunPhase.Idle
+
+    /** 已经组装过的那块屏；没有就返回 null，不顺手新建 */
+    fun existingSession(slot: Int): SlotRunSession? = sessions[slot]
+
+    /** 网格页要的现成预览口：建了就用它那块，没建就攒一块（不拉起进程） */
+    fun previewPortOf(slot: Int): PreviewPort = session(slot).previewPort
+
+    /** 正在跑（含正在拉起）的屏，升序 */
+    val runningSlots: List<Int>
+        get() = _phases.value
+            .filterValues { it == SlotRunPhase.Running || it == SlotRunPhase.Starting }
+            .keys.sorted()
+
+    private companion object {
+        /** 按设计：连续启动之间隔 1 秒 */
+        const val START_INTERVAL_MS = 1_000L
+
+        /** 还没组装过的那块屏用的空帧率流 */
+        val EMPTY_FPS: StateFlow<Float?> = MutableStateFlow(null)
+    }
+}

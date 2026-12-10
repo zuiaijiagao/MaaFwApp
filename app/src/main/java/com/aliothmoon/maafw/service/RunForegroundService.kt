@@ -22,6 +22,7 @@ import com.aliothmoon.maafw.notification.live.XmsfNetworkGate
 import com.aliothmoon.maafw.notification.stringRes
 import com.aliothmoon.maafw.runner.FocusChannel
 import com.aliothmoon.maafw.runner.FocusDispatcher
+import com.aliothmoon.maafw.runner.RunBusyRegistry
 import com.aliothmoon.maafw.runner.RunLogRecorder
 import com.aliothmoon.maafw.runner.RunnerPhase
 import com.aliothmoon.maafw.runner.RunnerPort
@@ -37,7 +38,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import org.koin.android.ext.android.inject
 import org.koin.core.qualifier.named
@@ -72,6 +75,22 @@ class RunForegroundService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var observeJob: Job? = null
 
+    /**
+     * 通知与保活看的那一路状态
+     *
+     * 0 号在跑就发它；0 号没跑而别的屏在跑（多开时），发最小编号那块在跑的。
+     * 直接盯 0 号的话，只开第二块屏时这边一进来就看到「不忙」，立刻把自己停掉，
+     * 后台那块屏就没有前台保护了
+     */
+    private val effectiveState: kotlinx.coroutines.flow.StateFlow<RunnerState> =
+        combine(runnerPort.state, RunBusyRegistry.allStates) { own, others ->
+            if (own.phase.isBusy) {
+                own
+            } else {
+                others.filterValues { it.phase.isBusy }.minByOrNull { it.key }?.value ?: own
+            }
+        }.stateIn(serviceScope, SharingStarted.Eagerly, RunnerState())
+
     /** 通知刷新节流的上次落点；MaaFramework 的进度回调能一秒来好几条 */
     private var lastUpdateAt = 0L
 
@@ -94,7 +113,8 @@ class RunForegroundService : Service() {
         super.onCreate()
         notificationFactory.ensureChannels()
         // 必须先 startForeground 再判终态：慢一步就是 ForegroundServiceDidNotStartInTimeException
-        val initial = runnerPort.state.value
+        // 这里同步读：effectiveState 的 first emit 要等调度，构造完立刻读还是初值 Idle
+        val initial = busySnapshot()
         if (!startAsForeground(buildNotification(initial, recorder.liveUpdateStatus.value))) return
         if (!initial.phase.isBusy) {
             stopNow()
@@ -103,10 +123,15 @@ class RunForegroundService : Service() {
         observe()
     }
 
+    /** 0 号在跑就取 0 号，否则取编号最小的在跑的一路；都没在跑返回 0 号的当前态 */
+    private fun busySnapshot(): RunnerState = runnerPort.state.value.let { own ->
+        if (own.phase.isBusy) own else RunBusyRegistry.activeBusy() ?: own
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (foregroundDenied) return START_NOT_STICKY
         // 系统可能只走 onStartCommand；FGS 提升要在这里再保一次
-        val snapshot = runnerPort.state.value
+        val snapshot = busySnapshot()
         if (!startAsForeground(buildNotification(snapshot, recorder.liveUpdateStatus.value))) {
             return START_NOT_STICKY
         }
@@ -137,7 +162,7 @@ class RunForegroundService : Service() {
         var lastPostedPhase: RunnerPhase? = null
         // 展示方式、样式与闸门也算输入：设置里换了方式或样式、闸门拿到了，都要立刻重发一帧
         combine(
-            runnerPort.state,
+            effectiveState,
             recorder.liveUpdateStatus,
             appSettings.liveBackend,
             islandReady,
@@ -151,7 +176,7 @@ class RunForegroundService : Service() {
             val now = SystemClock.elapsedRealtime()
             val wait = MIN_UPDATE_INTERVAL_MS - (now - lastUpdateAt)
             if (wait > 0 && state.phase == lastPostedPhase) delay(wait)
-            if (!runnerPort.state.value.phase.isBusy) {
+            if (!effectiveState.value.phase.isBusy) {
                 lastPostedPhase = null
                 stopNow()
                 return@collectLatest
