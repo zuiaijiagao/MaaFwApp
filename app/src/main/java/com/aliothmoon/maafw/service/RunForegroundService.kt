@@ -105,15 +105,17 @@ class RunForegroundService : Service() {
      */
     @OptIn(ExperimentalCoroutinesApi::class)
     private val effectiveStatus: kotlinx.coroutines.flow.Flow<String?> =
-        combine(runnerPort.state, RunBusyRegistry.allStates) { own, others ->
-            if (own.phase.isBusy) {
+        combine(runnerPort.state, RunBusyRegistry.allStates, appSettings.multiInstanceEnabled) { own, others, multi ->
+            val slot = if (own.phase.isBusy) {
+                // 门面在跑＝单开那条进程级通道；多开时门面恒空闲，正常走下面那支
                 0
             } else {
                 others.filterValues { it.phase.isBusy }.minByOrNull { it.key }?.key ?: 0
             }
-        }.distinctUntilChanged().flatMapLatest { slot ->
-            (RunJournalRegistry.forSlot(slot) ?: recorder).liveUpdateStatus
-        }
+            // 多开关着才有按屏的记录器；关掉之后 session 还留着（下次复用），
+            // 但它的记录器是上一次那轮的，读它通知正文会停在旧任务上
+            if (multi) RunJournalRegistry.forSlot(slot) ?: recorder else recorder
+        }.distinctUntilChanged().flatMapLatest { it.liveUpdateStatus }
 
     /** 通知刷新节流的上次落点；MaaFramework 的进度回调能一秒来好几条 */
     private var lastUpdateAt = 0L

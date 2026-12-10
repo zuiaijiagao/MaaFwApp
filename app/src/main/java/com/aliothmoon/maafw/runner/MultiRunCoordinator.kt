@@ -270,19 +270,25 @@ class MultiRunCoordinator(
     /** 收掉这一路：停任务 + 解绑收进程，虚拟屏随进程一起没 */
     fun stopSlot(slot: Int) {
         watchers.remove(slot)?.cancel()
+        scope.launch { stopSlotSuspend(slot) }
+    }
+
+    /**
+     * 收掉这一路并**等它收完**
+     *
+     * 调用方紧接着要动配置/编号（删屏、关多开、切前台模式）时必须用这一条：
+     * 「先解绑、任务还在跑」的顺序会把正在跑的任务连人带屏抽走，日志也是一截
+     */
+    suspend fun stopSlotSuspend(slot: Int) {
+        watchers.remove(slot)?.cancel()
         val session = sessions[slot]
-        if (session == null) {
-            _phases.update { it + (slot to SlotRunPhase.Idle) }
-            RemoteServiceManager.releaseSlot(slot)
-            return
-        }
-        scope.launch {
+        if (session != null) {
             runCatching { session.runnerPort.stop() }
                 .onFailure { Timber.w(it, "stop virtual screen %d failed", slot) }
-            RemoteServiceManager.releaseSlot(slot)
-            // session 不丢：与跑完自动收尾同一套处理——停完用户还要看这一路的日志、网格上还贴着它那张面
-            _phases.update { it + (slot to SlotRunPhase.Idle) }
         }
+        RemoteServiceManager.releaseSlot(slot)
+        // session 不丢：与跑完自动收尾同一套处理——停完用户还要看这一路的日志、网格上还贴着它那张面
+        _phases.update { it + (slot to SlotRunPhase.Idle) }
     }
 
     /** 停止本次多开拉起的全部任务；屏与游戏照旧留着，与逐块点「停止」同一套语义 */

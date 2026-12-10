@@ -219,10 +219,10 @@ class SettingsViewModel(
                 // 不收掉就成了界面看不见、内存照样占着的幽灵进程
                 if (wasEnabled && !intent.enabled) {
                     val all = slotListStore.slots.first()
-                    // 0 号也要停：关掉多开后任务页改读进程级那份，0 号若在 session 里跑着
-                    // 就成了「界面空闲、游戏里还在动」
-                    all.forEach(multiRun::stopTasksOnly)
-                    all.filter { it != 0 }.forEach(RemoteServiceManager::releaseSlot)
+                    // 逐块按「收掉这一路」处理并等它收完：0 号也要收——关掉多开后任务页改读进程级那份，
+                    // 0 号若在 session 里跑着就成了「界面空闲、游戏里还在动」；
+                    // 而且不能先解绑再停，那样任务会被连着进程一起抽走
+                    all.forEach { multiRun.stopSlotSuspend(it) }
                     ActiveSlotProvider.set(0)
                 }
             }
@@ -247,8 +247,8 @@ class SettingsViewModel(
                 // 只删编号最大的那块非主屏：主屏是上游本来就有的，不能删
                 val target = uiState.value.virtualScreens.filter { it != 0 }.maxOrNull() ?: return@launch
                 // 那块屏要是还在跑，光解绑连接等于把任务连人带屏一起抽走：先按「收掉这一路」停掉
-                // （停任务 + 收进程），再落配置与编号
-                multiRun.stopSlot(target)
+                // （停任务 + 收进程），等它收完再落配置与编号，否则同号屏重建会读到半播状态
+                multiRun.stopSlotSuspend(target)
                 configurationStore.forgetSlot(target)
                 slotListStore.dropSlot(target)
                 if (ActiveSlotProvider.current == target) ActiveSlotProvider.set(0)

@@ -1069,9 +1069,10 @@ class SessionViewModel(
      */
     /** 切前台模式时收掉多开：停任务、收进程、视角回 1 号，再把开关关掉 */
     private suspend fun disableMultiInstanceForForeground() {
-        val extra = slotListStore.slots.first().filter { it != 0 }
-        extra.forEach(multiRun::stopTasksOnly)
-        extra.forEach(RemoteServiceManager::releaseSlot)
+        // 0 号也要收：切到前台后任务页改读进程级那份运行件，0 号若在 session 里跑着，
+        // 界面会显示空闲而游戏里还在动。逐块等它收完再关开关
+        val all = slotListStore.slots.first()
+        all.forEach { multiRun.stopSlotSuspend(it) }
         ActiveSlotProvider.set(0)
         appSettings.setMultiInstanceEnabled(false)
         emitEffect(SessionEffect.ShowMessage(uiTextOf(R.string.settings_multi_instance_needs_background)))
