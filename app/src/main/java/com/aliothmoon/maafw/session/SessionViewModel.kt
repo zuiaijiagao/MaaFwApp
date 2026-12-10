@@ -423,13 +423,17 @@ class SessionViewModel(
         multiRun.startSelection(uiState.value.virtualScreens)
     }
 
-    /** 停掉勾选的屏：没勾任何屏时就是当前这一块 */
+    /**
+     * 停掉勾选的那几块屏的任务：没勾任何屏时就是当前这一块
+     *
+     * 只停任务，屏与游戏留着——与任务页那颗「停止」同义，见 MultiRunCoordinator.stopTasksOnly
+     */
     fun stopSelectedScreens() {
         val picked = uiState.value.slotSelection.ifEmpty { listOf(ActiveSlotProvider.current) }
-        picked.forEach(multiRun::stopSlot)
+        picked.forEach(multiRun::stopTasksOnly)
     }
 
-    /** 停掉本次多开拉起的全部屏 */
+    /** 停掉本次多开拉起的全部任务；屏同样留着，要收屏用「关闭目标应用」或等它跑完 */
     fun stopAllScreens() {
         multiRun.stopAll()
     }
@@ -935,6 +939,10 @@ class SessionViewModel(
             // 卡死已重启特权进程、进程已死，两种情况屏都随进程没了
             Timber.w(e, "stopVirtualDisplay failed")
         }
+        // 多开：关目标应用就是「收掉这一路」——连接与进程一起收，屏随之消失，下次开始重新拉起
+        if (appSettings.multiInstanceEnabled.value) {
+            multiRun.stopSlot(ActiveSlotProvider.current)
+        }
     }
 
     private suspend fun captureVirtualDisplay() {
@@ -1195,10 +1203,10 @@ class SessionViewModel(
     }
 
     private suspend fun stop() {
-        // 多开：停的是当前这一块，与网格里那颗「停止」同一套收尾（停这一路 + 收回它的进程）
+        // 多开：停的是当前这一块的任务，屏与游戏留着（与网格里那颗「停止」同一套语义）
         val session = activeSessionOrNull()
         if (session != null) {
-            multiRun.stopSlot(session.slot)
+            multiRun.stopTasksOnly(session.slot)
             return
         }
         when (val command = runnerPort.stop()) {

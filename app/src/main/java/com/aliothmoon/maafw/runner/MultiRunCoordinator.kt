@@ -199,6 +199,28 @@ class MultiRunCoordinator(
         }
     }
 
+    /**
+     * 手动「停止」：只停这一路的任务
+     *
+     * 屏与游戏都留着——用户停任务往往是为了自己上手操作，或者过会儿再跑一遍。
+     * 下次开始会原地接管这个已经在跑的游戏（不 force-stop），不用重走冷启动。
+     * 收掉这一路只发生在「跑完」与「关闭目标应用」，见 [stopSlot]
+     */
+    fun stopTasksOnly(slot: Int) {
+        watchers.remove(slot)?.cancel()
+        val session = sessions[slot]
+        if (session == null) {
+            _phases.update { it + (slot to SlotRunPhase.Idle) }
+            return
+        }
+        scope.launch {
+            runCatching { session.runnerPort.stop() }
+                .onFailure { Timber.w(it, "stop tasks of virtual screen %d failed", slot) }
+            _phases.update { it + (slot to SlotRunPhase.Idle) }
+        }
+    }
+
+    /** 收掉这一路：停任务 + 解绑收进程，虚拟屏随进程一起没 */
     fun stopSlot(slot: Int) {
         watchers.remove(slot)?.cancel()
         val session = sessions[slot]
@@ -216,10 +238,11 @@ class MultiRunCoordinator(
         }
     }
 
+    /** 停止本次多开拉起的全部任务；屏与游戏照旧留着，与逐块点「停止」同一套语义 */
     fun stopAll() {
         startJob?.cancel()
         startJob = null
-        sessions.keys.toList().forEach(::stopSlot)
+        sessions.keys.toList().forEach(::stopTasksOnly)
     }
 
     fun phaseOf(slot: Int): SlotRunPhase = _phases.value[slot] ?: SlotRunPhase.Idle
