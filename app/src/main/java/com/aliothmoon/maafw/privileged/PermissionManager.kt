@@ -73,15 +73,23 @@ class PermissionManager(
      * 每轮现取服务面而不是扣住连上那一刻的 binder：binder 死了 serviceOrNull 即 null，
      * 轮询当场收摊，不必等连接态那条流转过来
      */
+    override val watchdogState: StateFlow<WatchdogState> = watchdogFlow(servicePort)
+
+    /** 每块屏各自的流：按 slot 缓存，反复取不会重复起轮询协程 */
+    private val watchdogBySlot = java.util.concurrent.ConcurrentHashMap<Int, StateFlow<WatchdogState>>()
+
+    override fun watchdogStateOf(slot: Int): StateFlow<WatchdogState> =
+        watchdogBySlot.getOrPut(slot) { watchdogFlow(RemoteServiceManager.portFor(slot)) }
+
     @OptIn(ExperimentalCoroutinesApi::class)
-    override val watchdogState: StateFlow<WatchdogState> = servicePort.serviceState
+    private fun watchdogFlow(port: PrivilegedServicePort): StateFlow<WatchdogState> = port.serviceState
         .flatMapLatest { state ->
             if (state != PrivilegedServiceState.Connected) {
                 flowOf(WatchdogState.IDLE)
             } else {
                 flow {
                     while (true) {
-                        val service = servicePort.serviceOrNull() ?: break
+                        val service = port.serviceOrNull() ?: break
                         emit(
                             WatchdogState.fromAidl(
                                 runCatching { service.watchdogState() }.getOrDefault(0),
