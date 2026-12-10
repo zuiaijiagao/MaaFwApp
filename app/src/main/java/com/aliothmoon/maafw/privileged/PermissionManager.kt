@@ -98,8 +98,14 @@ class PermissionManager(
      */
     @OptIn(ExperimentalCoroutinesApi::class)
     override val watchdogState: StateFlow<WatchdogState> = ActiveSlotProvider.flow
-        .flatMapLatest { watchdogStateOf(it) }
-        .stateIn(scope, SharingStarted.Eagerly, WatchdogState.IDLE)
+        .flatMapLatest { slot ->
+            // 同 serviceState：构造期不能碰连接器。这里只认已经建好的那一路，
+            // 没建过就先按 IDLE，等真正开始跑这一路再跟
+            val port = runCatching { RemoteServiceManager.portOrNull(slot) }.getOrNull()
+            port?.let { watchdogBySlot.getOrPut(slot) { watchdogFlow(it) } }
+                ?: flowOf(WatchdogState.IDLE)
+        }
+        .stateIn(scope, SharingStarted.Lazily, WatchdogState.IDLE)
 
     /** 每块屏各自的流：按 slot 缓存，反复取不会重复起轮询协程 */
     private val watchdogBySlot = java.util.concurrent.ConcurrentHashMap<Int, StateFlow<WatchdogState>>()
