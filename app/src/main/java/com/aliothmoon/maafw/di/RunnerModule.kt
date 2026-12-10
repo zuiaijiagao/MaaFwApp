@@ -44,6 +44,7 @@ import com.aliothmoon.maafw.runner.RunDurationLimitHook
 import com.aliothmoon.maafw.runner.RunKeepAlive
 import com.aliothmoon.maafw.runner.RunLauncher
 import com.aliothmoon.maafw.runner.RunJournal
+import com.aliothmoon.maafw.runner.RunBusyRegistry
 import com.aliothmoon.maafw.runner.RunLogRecorder
 import com.aliothmoon.maafw.runner.RunnerPort
 import com.aliothmoon.maafw.runner.RunScreenSaver
@@ -86,6 +87,8 @@ val runnerModule = module {
             scope = get(named<AppCoroutineScope>()),
             servicePort = get(),
             textInputSink = { get<AccessibilityTextInputSink>() },
+            // 进程级这一套跟着「当前屏」，与 0 号屏自己那套分键登记，别互相覆盖
+            busyKey = RunBusyRegistry.PROCESS_LEVEL_BUSY_KEY,
         )
     }
 

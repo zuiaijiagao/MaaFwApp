@@ -87,7 +87,23 @@ class SlotScopedUserConfigurationStore(
  */
 object SlotRunSessionFactory {
 
-    fun create(slot: Int): SlotRunSession {
+    /**
+     * 只造一个预览口
+     *
+     * 网格页每格都要一块面，但那会儿还没开跑；走 [create] 会把整套运行件都建出来
+     */
+    fun createPreviewPort(slot: Int): PreviewPort {
+        val koin = GlobalContext.get()
+        val scope = koin.get<CoroutineScope>(named<AppCoroutineScope>())
+        val settings = koin.get<AppSettingsManager>()
+        return RemotePreviewPort(
+            scope = scope,
+            servicePort = RemoteServiceManager.portFor(slot),
+            touchPreviewEnabled = settings.touchPreviewEnabled,
+        )
+    }
+
+    fun create(slot: Int, previewPort: PreviewPort? = null): SlotRunSession {
         // Koin 在 Application.onCreate 里就启动了；这里不参与构造期解析，取全局实例即可
         val koin = GlobalContext.get()
         val context = koin.get<Context>()
@@ -171,7 +187,9 @@ object SlotRunSessionFactory {
             servicePort = servicePort,
         )
 
-        val previewPort = RemotePreviewPort(
+        // 界面先建过预览口就沿用：不然网格上那块面挂在这条口上，运行件自己又造一条，
+        // 两条口各自攥同一块 Surface，画面会互相顶掉
+        val previewPort = previewPort ?: RemotePreviewPort(
             scope = scope,
             servicePort = servicePort,
             touchPreviewEnabled = settings.touchPreviewEnabled,

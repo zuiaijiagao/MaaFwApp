@@ -110,7 +110,10 @@ class RunForegroundService : Service() {
                 // 门面在跑＝单开那条进程级通道；多开时门面恒空闲，正常走下面那支
                 0
             } else {
-                others.filterValues { it.phase.isBusy }.minByOrNull { it.key }?.key ?: 0
+                // 只认真实屏号：进程级那套用哨兵键登记（-1），不能拿来当「第几块屏」取记录器
+                others.entries
+                    .filter { it.key >= 0 && it.value.phase.isBusy }
+                    .minByOrNull { it.key }?.key ?: 0
             }
             // 多开关着才有按屏的记录器；关掉之后 session 还留着（下次复用），
             // 但它的记录器是上一次那轮的，读它通知正文会停在旧任务上
@@ -119,6 +122,9 @@ class RunForegroundService : Service() {
 
     /** 通知刷新节流的上次落点；MaaFramework 的进度回调能一秒来好几条 */
     private var lastUpdateAt = 0L
+
+    /** 上一次真发出去的正文；与阶段一起用来挡掉「什么都没变的重发」 */
+    private var lastNotifiedStatus: String? = null
 
     private var focusChannelReady = false
     private var focusNotificationSeq = 0
@@ -246,11 +252,13 @@ class RunForegroundService : Service() {
                 stopNow()
                 return@collectLatest
             }
+            // 阶段与正文都没变就别重发：屏在的时候 presence 每两秒跳一次，
+            // 不挡的话通知栏会一直闪
+            if (state.phase == lastPostedPhase && status == lastNotifiedStatus) return@collectLatest
             lastUpdateAt = SystemClock.elapsedRealtime()
             lastPostedPhase = state.phase
+            lastNotifiedStatus = status
             notify(buildNotification(state, status))
-        }
-    }
 
     /**
      * PI 声明 `display: notification` 的模板消息走系统通知

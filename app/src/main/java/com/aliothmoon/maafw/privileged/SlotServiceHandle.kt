@@ -47,15 +47,36 @@ class SlotServiceHandle(
     fun connection(): SlotServiceConnection {
         current.value?.let { return it }
         return synchronized(this) {
-            current.value ?: createConnection().also { current.value = it }
+            current.value ?: createConnection().also {
+                warmed = true
+                current.value = it
+            }
         }
     }
 
-    /** 只为让连接器先就位（界面马上要渲染这块屏） */
+    /** 这次预热过没有；收掉之后不再自动重建，见 [warmUp] */
+    private var warmed = false
+
+    /**
+     * 只为让连接器先就位（界面马上要渲染这块屏）
+     *
+     * 只认「从没建过」这一次：收屏之后持有者再经门面读一眼服务态，不能又偷偷把连接造回来
+     * ——要真用（开跑、贴面）就得走 [connection]，那里才现造
+     */
     fun warmUp(): SlotServiceHandle {
-        connection()
+        if (!warmed) {
+            synchronized(this) {
+                if (!warmed) {
+                    warmed = true
+                    current.value = createConnection()
+                }
+            }
+        }
         return this
     }
+
+    /** 这条连接还在不在；收掉之后为 false */
+    fun hasConnection(): Boolean = current.value != null
 
     /** 收掉这一次连接；句柄本身留着，持有它的调用方下次调用会拿到新造的那一个 */
     fun releaseConnection() {

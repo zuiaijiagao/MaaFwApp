@@ -79,6 +79,14 @@ class MaaFrameworkRunnerPort(
      * 否则五个特权进程会往同一个 maa.log、同一份出错现场图里互相覆盖
      */
     private val slot: Int = PRIMARY_SLOT,
+    /**
+     * 登记到全局忙态表时用的键；null 表示不登记
+     *
+     * 进程级那一套绑的是「当前屏」，固定占 0 号键，多开时会把 0 号屏自己那一套的状态覆盖掉
+     * （同一块屏两个对象抢写一个键，谁后写谁赢）。所以它改用 [PROCESS_LEVEL_BUSY_KEY] 这个哨兵键，
+     * 与真实屏号分开
+     */
+    private val busyKey: Int? = slot,
 ) : RunnerPort {
 
     private val _state = MutableStateFlow(RunnerState())
@@ -90,8 +98,11 @@ class MaaFrameworkRunnerPort(
      * 多屏同时跑时，任一块结束都不该把保活撤掉；这个 registry 只做汇总，不反向驱动状态
      */
     init {
-        scope.launch {
-            state.collect { RunBusyRegistry.update(slot, it) }
+        val key = busyKey
+        if (key != null) {
+            scope.launch {
+                state.collect { RunBusyRegistry.update(key, it) }
+            }
         }
     }
 

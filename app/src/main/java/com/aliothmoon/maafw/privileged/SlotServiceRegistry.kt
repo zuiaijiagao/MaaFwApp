@@ -56,8 +56,8 @@ class SlotServiceRegistry(private val context: Context) {
         }
     }
 
-    /** 已实例化过的屏；顺序即编号顺序 */
-    fun knownSlots(): List<Int> = slots.keys.sorted()
+    /** 还连着的那几块屏；顺序即编号顺序（收掉的、没真正连上的不算） */
+    fun knownSlots(): List<Int> = slots.entries.filter { it.value.hasConnection() }.map { it.key }.sorted()
 
     /** 已连接的屏；界面用来标「运行中」 */
     fun connectedSlots(): List<Int> =

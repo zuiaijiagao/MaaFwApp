@@ -199,8 +199,11 @@ class SettingsViewModel(
             is SettingsIntent.SetMultiInstanceEnabled -> viewModelScope.launch {
                 val wasEnabled = appSettings.multiInstanceEnabled.value
                 // 单开那一轮还在跑就不能切多开：切过去后任务页读的是 session(0)，
-                // 而任务实际跑在进程级那份运行件上，界面会显示「空闲」任务却还在动
-                if (!wasEnabled && intent.enabled && RunBusyRegistry.allStates.value[0]?.phase?.isBusy == true) {
+                // 而任务实际跑在进程级那份运行件上，界面会显示「空闲」任务却还在动。
+                // 键不再固定是 0（进程级那套用哨兵键），所以按「有任何一路在跑」判
+                if (!wasEnabled && intent.enabled &&
+                    RunBusyRegistry.allStates.value.values.any { it.phase.isBusy }
+                ) {
                     effectChannel.trySend(
                         SettingsEffect.ShowMessage(uiTextOf(R.string.settings_multi_instance_busy)),
                     )

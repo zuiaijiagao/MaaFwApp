@@ -43,6 +43,15 @@ class MultiRunCoordinator(
     private val sessions = ConcurrentHashMap<Int, SlotRunSession>()
     private val watchers = ConcurrentHashMap<Int, Job>()
 
+    /**
+     * 只给界面贴面用的预览口
+     *
+     * 网格页一打开就要给每块屏一块面，但那时候还没开跑：若一律走 [session]，
+     * 五套运行件（RunnerPort / 遥测 / 通知中心 / 帧率 / 看门狗钩子）会在看一眼网格时全建出来。
+     * 这里只造预览本身；真正开跑时 [session] 会**沿用**同一个预览口，不会出现两条口抢一块面
+     */
+    private val previews = ConcurrentHashMap<Int, PreviewPort>()
+
     private val _phases = MutableStateFlow<Map<Int, SlotRunPhase>>(emptyMap())
     val phases: StateFlow<Map<Int, SlotRunPhase>> = _phases.asStateFlow()
 
@@ -56,8 +65,13 @@ class MultiRunCoordinator(
     private var batching = false
 
     /** 取某块屏的运行件；第一次取会组装它那套 RunnerPort / 预览 / 日志 / 通知 */
-    fun session(slot: Int): SlotRunSession =
-        sessions.computeIfAbsent(slot) { SlotRunSessionFactory.create(it) }
+    fun session(slot: Int): SlotRunSession {
+        sessions[slot]?.let { return it }
+        // 预览口先于运行件建过（网格页贴过面）就沿用同一个：两套口各自攥一块面会互相顶掉
+        val created = SlotRunSessionFactory.create(slot, previews[slot])
+        previews.putIfAbsent(slot, created.previewPort)
+        return sessions.putIfAbsent(slot, created) ?: created
+    }
 
     /**
      * 某块屏的帧率流
@@ -303,8 +317,9 @@ class MultiRunCoordinator(
     /** 已经组装过的那块屏；没有就返回 null，不顺手新建 */
     fun existingSession(slot: Int): SlotRunSession? = sessions[slot]
 
-    /** 网格页要的现成预览口：建了就用它那块，没建就攒一块（不拉起进程） */
-    fun previewPortOf(slot: Int): PreviewPort = session(slot).previewPort
+    /** 网格页要的现成预览口：已开跑就用它那一块，没开跑只造预览（不建整套运行件） */
+    fun previewPortOf(slot: Int): PreviewPort =
+        sessions[slot]?.previewPort ?: previews.computeIfAbsent(slot) { SlotRunSessionFactory.createPreviewPort(it) }
 
     /** 正在跑（含正在拉起）的屏，升序 */
     val runningSlots: List<Int>
