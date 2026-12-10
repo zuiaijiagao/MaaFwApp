@@ -518,6 +518,7 @@
     <string name="msg_no_executable_tasks">No tasks available to run</string>
     <string name="msg_template_not_found">Template \"%1$s\" does not exist</string>
     <string name="msg_cannot_start">Cannot start: %1$s</string>
+    <string name="msg_screen_needs_confirmation">%1$s needs confirmation: %2$s</string>
     <string name="msg_launch_in_progress">Launch already in progress</string>
     <string name="msg_precheck_ignored_confirmation">A start check ignored the confirmation; aborted</string>
     <string name="precheck_confirm_title">Before you start</string>
@@ -1122,6 +1123,10 @@
     <string name="search_keywords_overlay">overlay floating ball control accessibility</string>
     <string name="search_keywords_permissions">permission authorization overlay battery whitelist notification accessibility storage</string>
     <string name="search_keywords_screen_saver">screen saver blackout display off power saving</string>
+    <string name="settings_multi_instance_switch_background">Virtual screens need background mode; switched to background</string>
+    <string name="settings_multi_instance_busy">A task is running. Stop it before enabling multi-instance</string>
+    <string name="settings_multi_instance_needs_background">Multi-instance needs background mode; screens closed and multi-instance turned off</string>
+    <string name="notification_screen_idle">Virtual screen ready, waiting for a task</string>
     <string name="settings_multi_instance_title">Multi-instance (beta)</string>
     <string name="settings_multi_instance_toggle">Enable multi-instance</string>
     <string name="settings_multi_instance_screen">Virtual screen %1$s</string>

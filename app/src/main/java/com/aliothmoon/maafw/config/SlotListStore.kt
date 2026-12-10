@@ -9,6 +9,9 @@ import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.preferencesDataStoreFile
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -30,16 +33,31 @@ class SlotListStore(context: Context) {
 
     private val key = intPreferencesKey("max_slot")
 
+    private val _maxSlot = MutableStateFlow<Int?>(null)
+
+    /**
+     * 建到第几号屏的内存镜像；还没读过时为 null
+     *
+     * 前台保活服务要在同步路径上判「有没有屏」——它等不到 DataStore 的首次发射，
+     * 所以这里留一份随读写同步更新的值
+     */
+    val maxSlot: StateFlow<Int?> = _maxSlot.asStateFlow()
+
     /** 升序，第一项恒为 0 */
     val slots: Flow<List<Int>> = store.data
         .catch { emit(emptyPreferences()) }
-        .map { prefs -> (0..(prefs[key] ?: 0)).toList() }
+        .map { prefs ->
+            val max = prefs[key] ?: 0
+            _maxSlot.value = max
+            (0..max).toList()
+        }
         .distinctUntilChanged()
 
     /** 新建一块：max 抬到 [slot]（重复调用不降） */
     suspend fun ensureSlot(slot: Int) {
         if (slot <= 0) return
         store.edit { prefs -> prefs[key] = maxOf(prefs[key] ?: 0, slot) }
+        _maxSlot.value = maxOf(_maxSlot.value ?: 0, slot)
     }
 
     /** 删掉最大那块：max 回落到 [slot] - 1 */
@@ -49,5 +67,7 @@ class SlotListStore(context: Context) {
             val max = prefs[key] ?: 0
             if (max >= slot) prefs[key] = slot - 1
         }
+        val now = _maxSlot.value ?: return
+        if (now >= slot) _maxSlot.value = slot - 1
     }
 }

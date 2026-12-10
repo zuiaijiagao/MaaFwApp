@@ -96,7 +96,7 @@ fun TasksScreen(
     /** 某块屏的实时帧率：网格卡片右上角的角标 */
     screenFpsOf: (Int) -> kotlinx.coroutines.flow.StateFlow<Float?>,
     onAttachScreenSurface: (Int, android.view.Surface) -> Unit,
-    onDetachScreenSurface: (Int) -> Unit,
+    onDetachScreenSurface: (Int, android.view.Surface?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Crossfade(
@@ -188,7 +188,7 @@ private fun TasksContent(
     /** 某块屏的实时帧率：网格卡片右上角的角标 */
     screenFpsOf: (Int) -> kotlinx.coroutines.flow.StateFlow<Float?>,
     onAttachScreenSurface: (Int, android.view.Surface) -> Unit,
-    onDetachScreenSurface: (Int) -> Unit,
+    onDetachScreenSurface: (Int, android.view.Surface?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var showQuickOptions by rememberSaveable { mutableStateOf(false) }

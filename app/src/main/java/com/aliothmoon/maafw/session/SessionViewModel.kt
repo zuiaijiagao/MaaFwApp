@@ -345,6 +345,17 @@ class SessionViewModel(
     private val localeReloadPending = AtomicBoolean(false)
 
     init {
+        // 换屏就把上一块屏的面摘回来：设置页那颗「切到某块屏」不走这里的 switchScreen，
+        // 不摘的话旧进程会一直握着一块已经销毁的 Surface 往里画
+        viewModelScope.launch {
+            var last = ActiveSlotProvider.current
+            ActiveSlotProvider.flow.collect { slot ->
+                if (slot != last) {
+                    runCatching { multiRun.existingSession(last)?.previewPort?.detachSurface() }
+                    last = slot
+                }
+            }
+        }
         viewModelScope.launch {
             runnerPort.state.map { it.phase.isBusy }.distinctUntilChanged().collect { busy ->
                 if (!busy && localeReloadPending.compareAndSet(true, false)) projectRepository.reload()
@@ -415,12 +426,50 @@ class SessionViewModel(
 
     /** 按勾选顺序逐块启动，块间隔 1 秒 */
     fun startSelectedScreens() {
-        multiRun.startSelection()
+        multiRun.startSelection(onOutcome = ::reportSlotOutcome)
     }
 
     /** 网格页那颗「开始任务」：不看勾选，全部屏依次拉起 */
     fun startAllScreens() {
-        multiRun.startSelection(uiState.value.virtualScreens)
+        multiRun.startSelection(uiState.value.virtualScreens, onOutcome = ::reportSlotOutcome)
+    }
+
+    /**
+     * 批量里哪块没起来，就地为它报一句
+     *
+     * 网格页没有逐块的确认框与前置检查弹窗，不报的话按了「开始」看着毫无反应
+     */
+    private fun reportSlotOutcome(slot: Int, result: RunLaunchResult) {
+        val screen = uiTextOf(R.string.schedule_batch_screen, slot + 1)
+        when (result) {
+            RunLaunchResult.Started,
+            RunLaunchResult.DuplicateRequest,
+            RunLaunchResult.QueueTimedOut,
+            RunLaunchResult.ConfigurationMissing -> Unit
+
+            RunLaunchResult.ProjectNotReady ->
+                emitEffect(SessionEffect.ShowMessage(uiTextOf(R.string.msg_project_not_loaded)))
+
+            RunLaunchResult.NoExecutableTasks ->
+                emitEffect(SessionEffect.ShowMessage(uiTextOf(R.string.msg_no_executable_tasks)))
+
+            is RunLaunchResult.Invalid -> emitEffect(SessionEffect.ShowDiagnostics(result.diagnostics))
+
+            is RunLaunchResult.Rejected -> emitEffect(
+                SessionEffect.ShowMessage(
+                    uiTextOf(R.string.msg_cannot_start, result.reason),
+                ),
+            )
+
+            is RunLaunchResult.Blocked -> emitEffect(SessionEffect.ShowMessage(result.reason))
+
+            // 批量没有确认框：把这句原样报出来，用户自己回任务页去点确认
+            is RunLaunchResult.NeedsConfirmation -> emitEffect(
+                SessionEffect.ShowMessage(
+                    uiTextOf(R.string.msg_screen_needs_confirmation, screen, result.prompt),
+                ),
+            )
+        }
     }
 
     /**
@@ -448,8 +497,13 @@ class SessionViewModel(
         multiRun.previewPortOf(slot).attachSurface(surface)
     }
 
-    fun detachScreenSurface(slot: Int) {
-        multiRun.existingSession(slot)?.previewPort?.detachSurface()
+    /**
+     * 某一格撤下来时收回它那块面
+     *
+     * 指名摘：同一块屏的预览口可能刚被主预览或全屏接过去，无条件摘会把那边清成黑的
+     */
+    fun detachScreenSurface(slot: Int, surface: Surface?) {
+        multiRun.existingSession(slot)?.previewPort?.detachSurface(surface)
     }
 
     /**
@@ -812,6 +866,11 @@ class SessionViewModel(
 
             // 运行模式在 prepare 阶段读一次就固定，运行中改会让这轮的屏与下轮的判定对不上
             is SessionIntent.SetRunMode -> guarded {
+                // 前台模式只有一块应用内预览，撑不起多路：切过去先把多开收干净，
+                // 否则底下几块屏还在跑，界面上却已经没有它们的入口
+                if (intent.mode == RunMode.FOREGROUND && appSettings.multiInstanceEnabled.value) {
+                    disableMultiInstanceForForeground()
+                }
                 appSettings.setRunMode(intent.mode)
             }
 
@@ -892,10 +951,14 @@ class SessionViewModel(
                 intent.surface?.let { surface -> activePreviewPortNow().detachSurface(surface) }
             }
 
-            is SessionIntent.PreviewTouch -> when (intent.action) {
-                PreviewTouchAction.Down -> previewPort.touchDown(intent.x, intent.y, intent.contact)
-                PreviewTouchAction.Move -> previewPort.touchMove(intent.x, intent.y, intent.contact)
-                PreviewTouchAction.Up -> previewPort.touchUp(intent.x, intent.y, intent.contact)
+            // 触点发给「现在这块屏」：多开时进程级那个端口属于 0 号，发过去等于点错了屏
+            is SessionIntent.PreviewTouch -> {
+                val port = activePreviewPortNow()
+                when (intent.action) {
+                    PreviewTouchAction.Down -> port.touchDown(intent.x, intent.y, intent.contact)
+                    PreviewTouchAction.Move -> port.touchMove(intent.x, intent.y, intent.contact)
+                    PreviewTouchAction.Up -> port.touchUp(intent.x, intent.y, intent.contact)
+                }
             }
 
             // 提权一律不走 guarded：它不改 UserConfiguration，运行中断了连也得能重授
@@ -928,7 +991,14 @@ class SessionViewModel(
     }
 
     private suspend fun closeTargetApp() {
-        val service = servicePort.serviceOrNull() ?: return
+        val service = servicePort.serviceOrNull()
+        if (service == null) {
+            // 当前屏还没连过（没跑过）：多开下这颗按钮仍然要收掉这一路的屏
+            if (appSettings.multiInstanceEnabled.value) {
+                multiRun.stopSlot(ActiveSlotProvider.current)
+            }
+            return
+        }
         val stopped = servicePort.callWithTimeout(CLOSE_TARGET_TIMEOUT) { it.stopTargetApp() }
         if (stopped != true) Timber.w("stopTargetApp did not succeed (%s), closing the display anyway", stopped)
         try {
@@ -991,7 +1061,25 @@ class SessionViewModel(
         block()
     }
 
-    private fun locked(): Boolean = runnerPort.state.value.phase.isBusy
+    /**
+     * 写锁看的是**当前这块屏**在不在跑
+     *
+     * 多开时进程级那个运行件是 0 号的：拿它做判断，五号在跑也拦不住改配置，
+     * 反过来 0 号在跑会把正在看的别的屏一起锁死
+     */
+    /** 切前台模式时收掉多开：停任务、收进程、视角回 1 号，再把开关关掉 */
+    private suspend fun disableMultiInstanceForForeground() {
+        val extra = slotListStore.slots.first().filter { it != 0 }
+        extra.forEach(multiRun::stopTasksOnly)
+        extra.forEach(RemoteServiceManager::releaseSlot)
+        ActiveSlotProvider.set(0)
+        appSettings.setMultiInstanceEnabled(false)
+        emitEffect(SessionEffect.ShowMessage(uiTextOf(R.string.settings_multi_instance_needs_background)))
+    }
+
+    private fun locked(): Boolean =
+        activeSessionOrNull()?.runnerPort?.state?.value?.phase?.isBusy
+            ?: runnerPort.state.value.phase.isBusy
 
     private suspend fun reloadForLocale() {
         if (!locked()) {

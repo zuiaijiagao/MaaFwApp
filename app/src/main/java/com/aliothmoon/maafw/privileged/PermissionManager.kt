@@ -5,6 +5,7 @@ import android.content.Context
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import com.aliothmoon.maafw.config.ActiveSlotProvider
 import com.aliothmoon.maafw.constant.PrivilegedGrant
 import com.aliothmoon.maafw.service.AccessibilityHelperService
 import com.aliothmoon.maafw.domain.RemoteBackend
@@ -64,7 +65,16 @@ class PermissionManager(
 
     override val state: StateFlow<RemoteAccessState> = accessPort.state
 
-    override val serviceState: StateFlow<PrivilegedServiceState> = servicePort.serviceState
+    /**
+     * 服务连接态跟「当前在看的那块屏」
+     *
+     * 定死在一路的话，多开时界面上的「服务已断开」提示指的是那一块，
+     * 正在看的这一路掉线反而不提示
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    override val serviceState: StateFlow<PrivilegedServiceState> = ActiveSlotProvider.flow
+        .flatMapLatest { RemoteServiceManager.portFor(it).serviceState }
+        .stateIn(scope, SharingStarted.Eagerly, PrivilegedServiceState.Disconnected)
 
     /**
      * 看门狗状态：service 连上时 2s 轮询 RemoteService.watchdogState()，断开回 IDLE。
@@ -73,7 +83,16 @@ class PermissionManager(
      * 每轮现取服务面而不是扣住连上那一刻的 binder：binder 死了 serviceOrNull 即 null，
      * 轮询当场收摊，不必等连接态那条流转过来
      */
-    override val watchdogState: StateFlow<WatchdogState> = watchdogFlow(servicePort)
+    /**
+     * 界面读的这一份必须跟「当前在看的那块屏」走
+     *
+     * 之前这里定过一次门面端口，切屏之后读的还是原来那块屏：看门狗红点/掉线提示
+     * 会指着另一路，正在看的这一路崩了却毫无表示
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    override val watchdogState: StateFlow<WatchdogState> = ActiveSlotProvider.flow
+        .flatMapLatest { watchdogStateOf(it) }
+        .stateIn(scope, SharingStarted.Eagerly, WatchdogState.IDLE)
 
     /** 每块屏各自的流：按 slot 缓存，反复取不会重复起轮询协程 */
     private val watchdogBySlot = java.util.concurrent.ConcurrentHashMap<Int, StateFlow<WatchdogState>>()

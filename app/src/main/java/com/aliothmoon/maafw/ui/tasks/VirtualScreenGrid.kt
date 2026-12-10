@@ -25,6 +25,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
@@ -69,7 +71,8 @@ fun VirtualScreenGrid(
     /** 每块屏的实时帧率；没跑过的那块是 null，角标就不画 */
     fpsOf: (Int) -> StateFlow<Float?>,
     onAttachSurface: (Int, Surface) -> Unit,
-    onDetachSurface: (Int) -> Unit,
+    /** 带上摘下来的那块面：只摘自己那块，别把刚接手的另一处（主预览）误摘 */
+    onDetachSurface: (Int, Surface?) -> Unit,
     onToggleSelection: (Int) -> Unit,
     /** 双击一格：切到那块屏并回常规界面 */
     onEnterScreen: (Int) -> Unit,
@@ -122,17 +125,23 @@ private fun ScreenTile(
     logsOf: (Int) -> Flow<List<String>>,
     fpsOf: (Int) -> StateFlow<Float?>,
     onAttachSurface: (Int, Surface) -> Unit,
-    onDetachSurface: (Int) -> Unit,
+    onDetachSurface: (Int, Surface?) -> Unit,
     onToggle: () -> Unit,
     onEnter: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val attach = rememberUpdatedState(onAttachSurface)
     val detach = rememberUpdatedState(onDetachSurface)
+    // 这一格自己交出去的那块面：解绑只认它，免得把别的宿主（主预览/全屏）刚接上的那块摘掉
+    val attached = remember(slot) { mutableStateOf<Surface?>(null) }
 
     // 这一格从组合树里摘掉时把那块面还回去
     DisposableEffect(slot) {
-        onDispose { runCatching { detach.value(slot) } }
+        onDispose {
+            val surface = attached.value
+            attached.value = null
+            if (surface != null) runCatching { detach.value(slot, surface) }
+        }
     }
 
     val scheme = MaterialTheme.colorScheme
@@ -165,6 +174,7 @@ private fun ScreenTile(
                         holder.addCallback(
                             object : SurfaceHolder.Callback {
                                 override fun surfaceCreated(h: SurfaceHolder) {
+                                    attached.value = h.surface
                                     runCatching { attach.value(slot, h.surface) }
                                 }
 
@@ -176,7 +186,9 @@ private fun ScreenTile(
                                 ) = Unit
 
                                 override fun surfaceDestroyed(h: SurfaceHolder) {
-                                    runCatching { detach.value(slot) }
+                                    val mine = attached.value
+                                    attached.value = null
+                                    if (mine === h.surface) runCatching { detach.value(slot, mine) }
                                 }
                             },
                         )

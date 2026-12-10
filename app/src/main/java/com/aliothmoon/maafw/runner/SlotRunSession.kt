@@ -136,6 +136,9 @@ object SlotRunSessionFactory {
             slot = slot,
         )
 
+        // 保活服务的通知要按「这一路」取状态句，登记进按屏索引
+        RunJournalRegistry.register(slot, journal)
+
         sinkRef = AccessibilityTextInputSink(
             journal = journal,
             activeExecutionId = { runnerPort.state.value.activeExecution?.executionId },

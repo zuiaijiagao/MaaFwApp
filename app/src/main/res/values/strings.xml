@@ -510,6 +510,7 @@
     <string name="msg_no_executable_tasks">没有可用的任务</string>
     <string name="msg_template_not_found">模板“%1$s”不存在</string>
     <string name="msg_cannot_start">无法开始：%1$s</string>
+    <string name="msg_screen_needs_confirmation">%1$s 还需确认：%2$s</string>
     <string name="msg_launch_in_progress">正在启动中，请稍候</string>
     <string name="msg_precheck_ignored_confirmation">启动检查未处理确认结果，已中止</string>
     <string name="precheck_confirm_title">启动前提醒</string>
@@ -1108,6 +1109,10 @@
     <string name="search_keywords_overlay">悬浮窗 悬浮球 控制层 无障碍</string>
     <string name="search_keywords_permissions">权限 授权 悬浮窗 电池 白名单 通知 无障碍 存储</string>
     <string name="search_keywords_screen_saver">屏保 黑屏 息屏 熄屏 省电</string>
+    <string name="settings_multi_instance_switch_background">虚拟屏需要后台模式，已自动切换为后台运行</string>
+    <string name="settings_multi_instance_busy">任务正在运行，先停止再开启多开</string>
+    <string name="settings_multi_instance_needs_background">前台模式不支持多开，已收掉虚拟屏并关闭多开</string>
+    <string name="notification_screen_idle">虚拟屏就绪，等待开始任务</string>
     <string name="settings_multi_instance_title">多开（测试）</string>
     <string name="settings_multi_instance_toggle">启用多开</string>
     <string name="settings_multi_instance_screen">虚拟屏%1$s</string>

@@ -153,7 +153,13 @@ class MultiSlotUserConfigurationStore(
      */
     suspend fun forgetSlot(slot: Int) {
         if (slot == PRIMARY_SLOT) return
-        val target = stores[slot] ?: return
+        val target = stores[slot]
+        if (target == null) {
+            // 这份从没被打开过：没有句柄握着文件，直接删才是「清干净」。
+            // 留着的话同号屏再建出来会读回上一块屏的配置（播种只看文件在不在）
+            runCatching { fileOf(slot).delete() }
+            return
+        }
         val seed = store(PRIMARY_SLOT).data.first()
         target.updateData { reseedForSlot(seed) }
     }

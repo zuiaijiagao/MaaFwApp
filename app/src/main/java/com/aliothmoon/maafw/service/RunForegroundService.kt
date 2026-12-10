@@ -20,9 +20,11 @@ import com.aliothmoon.maafw.notification.live.RunNotificationContent
 import com.aliothmoon.maafw.notification.live.RunNotificationFactory
 import com.aliothmoon.maafw.notification.live.XmsfNetworkGate
 import com.aliothmoon.maafw.notification.stringRes
+import com.aliothmoon.maafw.privileged.RemoteServiceManager
 import com.aliothmoon.maafw.runner.FocusChannel
 import com.aliothmoon.maafw.runner.FocusDispatcher
 import com.aliothmoon.maafw.runner.RunBusyRegistry
+import com.aliothmoon.maafw.runner.RunJournalRegistry
 import com.aliothmoon.maafw.runner.RunLogRecorder
 import com.aliothmoon.maafw.runner.RunnerPhase
 import com.aliothmoon.maafw.runner.RunnerPort
@@ -36,10 +38,14 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import org.koin.android.ext.android.inject
@@ -91,6 +97,24 @@ class RunForegroundService : Service() {
             }
         }.stateIn(serviceScope, SharingStarted.Eagerly, RunnerState())
 
+    /**
+     * 通知正文的状态句跟着「正在跑的那块屏」走
+     *
+     * 每块屏的日志记录器是各建的一份，服务原先读进程级那份（0 号）：五号屏在跑，
+     * 通知里写的却是 0 号屏的进度句，两块屏的任务名对不上
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val effectiveStatus: kotlinx.coroutines.flow.Flow<String?> =
+        combine(runnerPort.state, RunBusyRegistry.allStates) { own, others ->
+            if (own.phase.isBusy) {
+                0
+            } else {
+                others.filterValues { it.phase.isBusy }.minByOrNull { it.key }?.key ?: 0
+            }
+        }.distinctUntilChanged().flatMapLatest { slot ->
+            (RunJournalRegistry.forSlot(slot) ?: recorder).liveUpdateStatus
+        }
+
     /** 通知刷新节流的上次落点；MaaFramework 的进度回调能一秒来好几条 */
     private var lastUpdateAt = 0L
 
@@ -116,7 +140,7 @@ class RunForegroundService : Service() {
         // 这里同步读：effectiveState 的 first emit 要等调度，构造完立刻读还是初值 Idle
         val initial = busySnapshot()
         if (!startAsForeground(buildNotification(initial, recorder.liveUpdateStatus.value))) return
-        if (!initial.phase.isBusy) {
+        if (!shouldKeepAlive(initial)) {
             stopNow()
             return
         }
@@ -128,6 +152,30 @@ class RunForegroundService : Service() {
         if (own.phase.isBusy) own else RunBusyRegistry.activeBusy() ?: own
     }
 
+    /**
+     * 还该不该钉在前台
+     *
+     * 除了「有任务在跑」，只要有虚拟屏连着也算：屏里放着游戏，任务停下之后用户还要继续
+     * 手动操作，这时候撤了保活，后台的屏随时会被系统回收，表现成「放着没动自己没了」
+     */
+    private fun shouldKeepAlive(state: RunnerState): Boolean =
+        state.phase.isBusy || screenPresence()
+
+    private fun screenPresence(): Boolean =
+        runCatching { RemoteServiceManager.slots.connectedSlots().isNotEmpty() }.getOrDefault(false)
+
+    /**
+     * 屏有没有：屏被收掉时上面的忙态流不会再变，得靠这条轮询把服务放下来
+     *
+     * 只在服务活着的时候转（有屏才轮询），屏收完服务自己走人
+     */
+    private fun screenPresenceFlow(): kotlinx.coroutines.flow.Flow<Boolean> = flow {
+        while (true) {
+            emit(screenPresence())
+            delay(SCREEN_FOLLOW_UP_MS)
+        }
+    }.distinctUntilChanged()
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (foregroundDenied) return START_NOT_STICKY
         // 系统可能只走 onStartCommand；FGS 提升要在这里再保一次
@@ -135,7 +183,7 @@ class RunForegroundService : Service() {
         if (!startAsForeground(buildNotification(snapshot, recorder.liveUpdateStatus.value))) {
             return START_NOT_STICKY
         }
-        if (!snapshot.phase.isBusy) {
+        if (!shouldKeepAlive(snapshot)) {
             stopNow()
         } else {
             observe()
@@ -160,23 +208,38 @@ class RunForegroundService : Service() {
 
     private suspend fun observeProgress() {
         var lastPostedPhase: RunnerPhase? = null
+        var idlePosted = false
         // 展示方式、样式与闸门也算输入：设置里换了方式或样式、闸门拿到了，都要立刻重发一帧
+        // combine 最多接五个流：把「状态 + 正文」先并成一个，再跟其余三项并
         combine(
-            effectiveState,
-            recorder.liveUpdateStatus,
+            combine(effectiveState, effectiveStatus) { state, status -> state to status },
+            screenPresenceFlow(),
             appSettings.liveBackend,
             islandReady,
             notificationFactory.styleChanges,
-        ) { state, status, _, _, _ -> state to status }.collectLatest { (state, status) ->
-            if (!state.phase.isBusy) {
+        ) { stateStatus, presence, _, _, _ ->
+            Triple(stateStatus.first, stateStatus.second, presence)
+        }
+            .collectLatest { (state, status, presence) ->
+            if (!state.phase.isBusy && !presence) {
                 lastPostedPhase = null
                 stopNow()
                 return@collectLatest
             }
+            if (!state.phase.isBusy) {
+                // 屏留着、任务停了：换成「就绪」的一帧，之后不再按帧刷
+                lastPostedPhase = null
+                if (!idlePosted) {
+                    idlePosted = true
+                    notify(buildNotification(state, status ?: getString(R.string.notification_screen_idle)))
+                }
+                return@collectLatest
+            }
+            idlePosted = false
             val now = SystemClock.elapsedRealtime()
             val wait = MIN_UPDATE_INTERVAL_MS - (now - lastUpdateAt)
             if (wait > 0 && state.phase == lastPostedPhase) delay(wait)
-            if (!effectiveState.value.phase.isBusy) {
+            if (!effectiveState.value.phase.isBusy && !screenPresence()) {
                 lastPostedPhase = null
                 stopNow()
                 return@collectLatest
@@ -336,6 +399,10 @@ class RunForegroundService : Service() {
 
     companion object {
         private const val NOTIFICATION_ID = 1001
+
+        /** 屏还在、任务不在时，多久查一次「屏是否已经被收掉」 */
+        private const val SCREEN_FOLLOW_UP_MS = 2_000L
+
         private const val MIN_UPDATE_INTERVAL_MS = 1_000L
 
         private const val FOCUS_CHANNEL_ID = "run_focus"

@@ -83,8 +83,16 @@ class MultiRunCoordinator(
         _selection.value = emptyList()
     }
 
-    /** 没勾任何屏时只跑当前这块，与「点开始任务」的原意一致 */
-    fun startSelection(slots: List<Int> = _selection.value.ifEmpty { listOf(ActiveSlotProvider.current) }) {
+    /**
+     * 没勾任何屏时只跑当前这块，与「点开始任务」的原意一致
+     *
+     * [onOutcome] 拿到每一块的结果：批量里没有逐块确认的环节，被前置检查挡下、
+     * 或要弹确认的那几块得让界面说一句话，否则用户点了「开始」什么也看不到
+     */
+    fun startSelection(
+        slots: List<Int> = _selection.value.ifEmpty { listOf(ActiveSlotProvider.current) },
+        onOutcome: ((Int, RunLaunchResult) -> Unit)? = null,
+    ) {
         if (startJob?.isActive == true) {
             Timber.i("multi-run already starting, ignore")
             return
@@ -93,7 +101,8 @@ class MultiRunCoordinator(
         startJob = scope.launch {
             ordered.forEachIndexed { index, slot ->
                 if (index > 0) delay(START_INTERVAL_MS)
-                launchSlot(slot, RunTrigger.Batch)
+                val result = launchSlot(slot, RunTrigger.Batch)
+                runCatching { onOutcome?.invoke(slot, result) }
             }
         }
     }
@@ -145,6 +154,9 @@ class MultiRunCoordinator(
         configurationId: RunConfigurationId? = null,
         acknowledged: Set<ConfirmToken> = emptySet(),
         startFromInstanceId: String? = null,
+        requestId: RunRequestId? = null,
+        steps: RunStepSink? = null,
+        progress: RunProgress = RunProgress { _, _ -> },
     ): RunLaunchResult {
         val session = session(slot)
         _phases.update { it + (slot to SlotRunPhase.Starting) }
@@ -154,10 +166,19 @@ class MultiRunCoordinator(
             trigger,
             acknowledged = acknowledged,
             configurationId = configurationId,
+            requestId = requestId,
             whenBusy = whenBusy,
+            steps = steps,
             signals = signals,
+            progress = progress,
             startFromInstanceId = startFromInstanceId,
         )
+        if (result is RunLaunchResult.NeedsConfirmation) {
+            // 不是失败，是等人点确认：回头真起来了会再走到下面那一步
+            _phases.update { it + (slot to SlotRunPhase.Idle) }
+            Timber.i("virtual screen %d awaits confirmation", slot)
+            return result
+        }
         if (result !is RunLaunchResult.Started) {
             _phases.update { it + (slot to SlotRunPhase.Failed) }
             Timber.w("virtual screen %d rejected: %s", slot, result)
@@ -184,6 +205,32 @@ class MultiRunCoordinator(
         trigger = trigger,
         acknowledged = acknowledged,
         startFromInstanceId = startFromInstanceId,
+    )
+
+    /**
+     * 定时单屏用：参数与上游 `RunLauncher.launch` 一一对应
+     *
+     * 单屏定时不走进程级那份运行件：那份绑的是 0 号（或门面＝当前屏），
+     * 规则指定了别的屏时会把任务跑到错的实例上，日志也落在错的记录器里
+     */
+    suspend fun launchOnSlot(
+        slot: Int,
+        trigger: RunTrigger,
+        configurationId: RunConfigurationId? = null,
+        requestId: RunRequestId? = null,
+        whenBusy: WhenBusy = WhenBusy.Reject,
+        steps: RunStepSink? = null,
+        signals: RunSignals = RunSignals(),
+        progress: RunProgress = RunProgress { _, _ -> },
+    ): RunLaunchResult = launchSlot(
+        slot = slot,
+        trigger = trigger,
+        signals = signals,
+        whenBusy = whenBusy,
+        configurationId = configurationId,
+        requestId = requestId,
+        steps = steps,
+        progress = progress,
     )
 
     /** 跑完即断开这一路；只收自己那块屏，不影响其它仍在跑的 */
