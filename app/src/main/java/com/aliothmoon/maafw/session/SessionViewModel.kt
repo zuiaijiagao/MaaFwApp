@@ -52,6 +52,7 @@ import com.aliothmoon.maafw.runner.GameFpsWatcher
 import com.aliothmoon.maafw.runner.PreviewPort
 import com.aliothmoon.maafw.runner.PreviewTouchMarker
 import com.aliothmoon.maafw.runner.SlotRunPhase
+import com.aliothmoon.maafw.runner.SlotRunSession
 import com.aliothmoon.maafw.runner.RunLogSnapshot
 import com.aliothmoon.maafw.runner.RunLaunchResult
 import android.view.Surface
@@ -89,6 +90,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -97,6 +99,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import timber.log.Timber
@@ -228,10 +232,31 @@ class SessionViewModel(
     /** 失效的 resource 选择写回 null 后 Resolver 不再报，这条提示只留在本进程里，重开即丢 */
     private val staleResourceNotice = MutableStateFlow<Diagnostic?>(null)
 
+    /**
+     * 当前屏那一套运行件
+     *
+     * 多开开着时，任务页上的一切（启停、进度、日志、预览、帧率）都得是**这一块屏自己**的：
+     * 五块屏各有自己的 RunnerPort / 预览端口 / 日志记录器，共用一个就等于所有屏都在看 1 号。
+     * 多开关着时为 null，仍走进程级单例，行为与改造前逐条相同
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val activeSession: Flow<SlotRunSession?> =
+        combine(appSettings.multiInstanceEnabled, ActiveSlotProvider.flow, ::Pair)
+            .flatMapLatest { (on, slot) -> flowOf(if (on) multiRun.session(slot) else null) }
+
+    /** 同步版：intent 处理当场要用「现在这块屏」的那一套 */
+    private fun activeSessionOrNull(): SlotRunSession? =
+        if (appSettings.multiInstanceEnabled.value) multiRun.session(ActiveSlotProvider.current) else null
+
+    /** 任务页上那份进度就一直读当前屏的；换屏即换源 */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val activeRunner: Flow<RunnerState> =
+        activeSession.flatMapLatest { it?.runnerPort?.state ?: runnerPort.state }
+
     val uiState: StateFlow<SessionUiState> = combine(
         projectRepository.state,
         configurationStore.data,
-        runnerPort.state,
+        activeRunner,
         privilegedState,
         settingsState,
     ) { project, config, runner, privileged, settings ->
@@ -260,25 +285,44 @@ class SessionViewModel(
             initialValue = SessionUiState(),
         )
 
+    /** 当前屏的预览口：多开时是那一块屏自己的，单开时是进程级那一个 */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val activePreviewPort: Flow<PreviewPort> = activeSession.map { it?.previewPort ?: previewPort }
+
+    /** 同步版：intent 处理当场要往「现在这块屏」的端口上挂面 */
+    private fun activePreviewPortNow(): PreviewPort = activeSessionOrNull()?.previewPort ?: previewPort
+
     /**
      * 预览上的触点，单独一条流不进 SessionUiState：
      * 一次滑动能连发几十个触点，混进聚合态会让整棵树按触摸频率重组
      */
-    val previewMarkers: StateFlow<List<PreviewTouchMarker>> = previewPort.markers
+    val previewMarkers: StateFlow<List<PreviewTouchMarker>> = activePreviewPort
+        .flatMapLatest { it.markers }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    /** 预览面按它重建，见 [PreviewPort.surfaceEpoch] */
-    val previewSurfaceEpoch: StateFlow<Int> = previewPort.surfaceEpoch
+    /**
+     * 预览面按它重建，见 [PreviewPort.surfaceEpoch]
+     *
+     * 这里是一条全局计数，而不是直接把各端口的那个交出去：换屏时新端口的 epoch 往往还是 0，
+     * 与上一块屏的值撞上，界面就不会重建 SurfaceView —— 那块面还连着上一路的进程，新一路接不上，
+     * 画面就停在上一个进程的最后一帧
+     */
+    private val _previewSurfaceEpoch = MutableStateFlow(0)
+    val previewSurfaceEpoch: StateFlow<Int> = _previewSurfaceEpoch.asStateFlow()
 
-    /** FPS 每秒更新，独立成流避免整棵 UI 树跟着重组 */
-    val gameFps: StateFlow<Float?> = gameFpsWatcher.fps
+    /** FPS 每秒更新，独立成流避免整棵 UI 树跟着重组；多开时读当前屏那一份 */
+    val gameFps: StateFlow<Float?> = activeSession
+        .flatMapLatest { it?.fps ?: gameFpsWatcher.fps }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     /**
      * 运行日志，同样单独一条流：一次长跑上千条，混进聚合态会让整棵树按日志频率重组
      *
-     * 合成与落盘都在进程级的 [RunLogRecorder] 里，这里只是转发——挂在 VM 上时切语言
-     * Activity 一重建日志就没了，定时触发更是压根没有 VM
+     * 多开时每块屏各有一份记录器，这里跟当前屏走：切到五号就该看到五号在跑什么
      */
-    val runLog: StateFlow<RunLogSnapshot> = recorder.runLog
+    val runLog: StateFlow<RunLogSnapshot> = activeSession
+        .flatMapLatest { it?.journal?.runLog ?: recorder.runLog }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, RunLogSnapshot.EMPTY)
 
     private val _effects = MutableSharedFlow<SessionEffect>(
         extraBufferCapacity = 64,
@@ -312,6 +356,11 @@ class SessionViewModel(
         }
         viewModelScope.launch {
             for (intent in intents) handle(intent)
+        }
+        // 端口自己要换面（同一块屏换了特权进程）时，也推进全局那一条 epoch，让界面重取一块
+        viewModelScope.launch {
+            activePreviewPort.flatMapLatest { it.surfaceEpoch }
+                .collect { _previewSurfaceEpoch.update { value -> value + 1 } }
         }
         viewModelScope.launch {
             focusDispatcher.resolved.collect { focus -> dispatchFocus(focus) }
@@ -386,29 +435,17 @@ class SessionViewModel(
     }
 
     /**
-     * 主预览那张面，网格页要借
+     * 网格里某格拿到自己的面：一律往**那一格自己**的端口上贴
      *
-     * 同一屏的预览口只认一块 Surface（`setMonitorSurface` 是覆盖式），网格页每格都得自己一块，
-     * 所以网格开着时当前屏那张由网格顶替，关掉再还回来
+     * 不再有「当前屏借主预览口」这一说：任务页要的那块面就是当前屏端口的，格子接过去等于顶替它，
+     * 两边本来就该是同一个端口（多开时每块屏只有一个预览口）
      */
-    private var mainPreviewSurface: Surface? = null
-
-    /** 网格里某格拿到自己的面：当前屏借主预览口，其它屏用各自那一路 */
     fun attachScreenSurface(slot: Int, surface: Surface) {
-        if (slot == ActiveSlotProvider.current) {
-            previewPort.attachSurface(surface)
-        } else {
-            multiRun.previewPortOf(slot).attachSurface(surface)
-        }
+        multiRun.previewPortOf(slot).attachSurface(surface)
     }
 
     fun detachScreenSurface(slot: Int) {
-        if (slot == ActiveSlotProvider.current) {
-            previewPort.detachSurface()
-            mainPreviewSurface?.let { previewPort.attachSurface(it) }
-        } else {
-            multiRun.existingSession(slot)?.previewPort?.detachSurface()
-        }
+        multiRun.existingSession(slot)?.previewPort?.detachSurface()
     }
 
     /**
@@ -456,12 +493,21 @@ class SessionViewModel(
 
     fun stepScreenPrev() = stepScreen(-1)
 
-    /** 切当前屏；顺带把旧那一路的预览面摘掉，免得两个端口都攥着同一块 Surface */
+    /**
+     * 切当前屏
+     *
+     * 三件事都得做，缺一样就是「切过去没画面 / 日志还是上一块屏的」：
+     * 把旧那一路的面摘掉、把界面指向新的那一路，再推进一次 epoch 让界面**换一块新 Surface**
+     * （旧那块还被上一个特权进程的 EGL 连着，新进程接不上）
+     */
     private fun switchScreen(slot: Int) {
         val previous = ActiveSlotProvider.current
         if (previous == slot) return
         multiRun.existingSession(previous)?.previewPort?.detachSurface()
+        // 单开路径上那一个（多开时用不到，摘下也是无害的）
+        previewPort.detachSurface()
         RemoteServiceManager.switchActive(slot)
+        _previewSurfaceEpoch.update { value -> value + 1 }
     }
 
     fun onIntent(intent: SessionIntent) {
@@ -834,14 +880,12 @@ class SessionViewModel(
 
             // 不走 guarded：预览与配置写入无关，运行中反而更需要它
             is SessionIntent.AttachPreviewSurface -> {
-                // 记住这块面：网格页占着当前屏时把它顶掉，退出网格要还回来
-                mainPreviewSurface = intent.surface
-                previewPort.attachSurface(intent.surface)
+                activePreviewPortNow().attachSurface(intent.surface)
             }
 
-            SessionIntent.DetachPreviewSurface -> {
-                mainPreviewSurface = null
-                previewPort.detachSurface()
+            is SessionIntent.DetachPreviewSurface -> {
+                // 只在「手上这块就是它」时才摘：Grid 格子已经接过去、或已经换了屏，这次迟到的解绑认空
+                intent.surface?.let { surface -> activePreviewPortNow().detachSurface(surface) }
             }
 
             is SessionIntent.PreviewTouch -> when (intent.action) {
@@ -862,7 +906,8 @@ class SessionViewModel(
 
             SessionIntent.RefreshPermissions -> permissionGateway.refresh()
 
-            SessionIntent.ClearRunLog -> recorder.clear()
+            // 多开时只清当前屏那一份，别把别的屏正在跑的日志一起抹了
+            SessionIntent.ClearRunLog -> (activeSessionOrNull()?.journal ?: recorder).clear()
         }
     }
 
@@ -1085,7 +1130,14 @@ class SessionViewModel(
             TaskSurface.InApp -> RunTrigger.Manual
             TaskSurface.Overlay -> RunTrigger.Overlay
         }
-        when (val result = runLauncher.launch(trigger, acknowledged, startFromInstanceId = startFromInstanceId)) {
+        // 多开开着时，点的是**当前屏**那颗开始：只拉这一块，日志也落它自己那份
+        val session = activeSessionOrNull()
+        val result = if (session != null) {
+            multiRun.startSlot(session.slot, trigger, acknowledged, startFromInstanceId)
+        } else {
+            runLauncher.launch(trigger, acknowledged, startFromInstanceId = startFromInstanceId)
+        }
+        when (result) {
             RunLaunchResult.Started -> emitEffect(SessionEffect.ShowRunLog(surface))
 
             // 手动发起不传 requestId、不排队，这两条到不了
@@ -1143,6 +1195,12 @@ class SessionViewModel(
     }
 
     private suspend fun stop() {
+        // 多开：停的是当前这一块，与网格里那颗「停止」同一套收尾（停这一路 + 收回它的进程）
+        val session = activeSessionOrNull()
+        if (session != null) {
+            multiRun.stopSlot(session.slot)
+            return
+        }
         when (val command = runnerPort.stop()) {
             is RunnerCommandResult.Accepted -> Unit
             is RunnerCommandResult.Rejected ->

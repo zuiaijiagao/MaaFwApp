@@ -90,7 +90,8 @@ internal fun rememberMovablePreview(
     surfaceEpoch: () -> Int,
     onSurfaceCreated: () -> Unit,
     onSurfaceAvailable: (PlatformSurface) -> Unit,
-    onSurfaceDestroyed: () -> Unit,
+    /** 带上「刚解绑的是哪一块」：VM 据此判断这次解绑要不要认，见 DetachPreviewSurface */
+    onSurfaceDestroyed: (PlatformSurface?) -> Unit,
 ): @Composable () -> Unit {
     val currentResolution by rememberUpdatedState(resolution)
     val currentMarkers by rememberUpdatedState(markers)
@@ -114,8 +115,10 @@ internal fun rememberMovablePreview(
                     }
                 },
                 onSurfaceDestroyed = {
+                    // 先取走再清：这块就是本轮交出去过的那一块，解绑要指名到它
+                    val gone = lastSentSurface
                     lastSentSurface = null
-                    currentDestroyed()
+                    currentDestroyed(gone)
                 },
                 modifier = Modifier.fillMaxSize(),
             ) {

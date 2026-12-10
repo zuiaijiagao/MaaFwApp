@@ -264,9 +264,9 @@ fun AppRoot(
             onSurfaceAvailable = {
                 viewModel.onIntent(SessionIntent.AttachPreviewSurface(it))
             },
-            onSurfaceDestroyed = {
+            onSurfaceDestroyed = { surface ->
                 previewSurfaceReady = false
-                viewModel.onIntent(SessionIntent.DetachPreviewSurface)
+                viewModel.onIntent(SessionIntent.DetachPreviewSurface(surface))
             },
         )
     }

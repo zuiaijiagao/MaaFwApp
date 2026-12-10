@@ -124,7 +124,12 @@ class MultiRunCoordinator(
             val results = LinkedHashMap<Int, SlotRunPhase>()
             ordered.forEachIndexed { index, slot ->
                 if (index > 0) delay(intervalMs)
-                results[slot] = launchSlot(slot, trigger, signals, whenBusy, configurationIds[slot])
+                val result = launchSlot(slot, trigger, signals, whenBusy, configurationIds[slot])
+                results[slot] = if (result is RunLaunchResult.Started) {
+                    SlotRunPhase.Running
+                } else {
+                    SlotRunPhase.Failed
+                }
             }
             return results
         } finally {
@@ -138,26 +143,48 @@ class MultiRunCoordinator(
         signals: RunSignals = RunSignals(),
         whenBusy: WhenBusy = WhenBusy.Reject,
         configurationId: RunConfigurationId? = null,
-    ): SlotRunPhase {
+        acknowledged: Set<ConfirmToken> = emptySet(),
+        startFromInstanceId: String? = null,
+    ): RunLaunchResult {
         val session = session(slot)
         _phases.update { it + (slot to SlotRunPhase.Starting) }
         // 批量开跑没有逐块确认的环节：用 Batch 触发，提醒性的前置检查照跑并记进日志，
         // 不会再因为「要不要继续」直接把这屏标成失败
         val result = session.launcher.launch(
             trigger,
+            acknowledged = acknowledged,
             configurationId = configurationId,
             whenBusy = whenBusy,
             signals = signals,
+            startFromInstanceId = startFromInstanceId,
         )
         if (result !is RunLaunchResult.Started) {
             _phases.update { it + (slot to SlotRunPhase.Failed) }
             Timber.w("virtual screen %d rejected: %s", slot, result)
-            return SlotRunPhase.Failed
+            return result
         }
         _phases.update { it + (slot to SlotRunPhase.Running) }
         watchFinish(session)
-        return SlotRunPhase.Running
+        return result
     }
+
+    /**
+     * 任务页那颗「开始任务」：只拉**当前这一块**屏，走与批量同一条通道
+     *
+     * 结果原样回给调用方翻成 UI 消息（要确认的、被前置检查挡下的都在其中）；
+     * 与批量一样，只影响自己这一路
+     */
+    suspend fun startSlot(
+        slot: Int,
+        trigger: RunTrigger,
+        acknowledged: Set<ConfirmToken> = emptySet(),
+        startFromInstanceId: String? = null,
+    ): RunLaunchResult = launchSlot(
+        slot = slot,
+        trigger = trigger,
+        acknowledged = acknowledged,
+        startFromInstanceId = startFromInstanceId,
+    )
 
     /** 跑完即断开这一路；只收自己那块屏，不影响其它仍在跑的 */
     private fun watchFinish(session: SlotRunSession) {
@@ -184,7 +211,7 @@ class MultiRunCoordinator(
             runCatching { session.runnerPort.stop() }
                 .onFailure { Timber.w(it, "stop virtual screen %d failed", slot) }
             RemoteServiceManager.releaseSlot(slot)
-            sessions.remove(slot)
+            // session 不丢：与跑完自动收尾同一套处理——停完用户还要看这一路的日志、网格上还贴着它那张面
             _phases.update { it + (slot to SlotRunPhase.Idle) }
         }
     }
