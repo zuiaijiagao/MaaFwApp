@@ -62,7 +62,9 @@ class AndroidApplicationConventionPlugin : Plugin<Project> {
             android.defaultConfig {
                 applicationId = maafwApplicationId()
                 targetSdk = TARGET_SDK
-                versionCode = gitVersionCode()
+                // 本地打包可钉版本码：克隆的提交数（85）低于官方已发布包（695）时会被当成降级
+                versionCode = textSetting("build.versionCode", "BUILD_VERSION_CODE")?.toIntOrNull()
+                    ?: gitVersionCode()
                 val pinnedVersionName = textSetting("build.versionName", "BUILD_VERSION_NAME")
                 versionName = pinnedVersionName ?: gitVersionName()
 
