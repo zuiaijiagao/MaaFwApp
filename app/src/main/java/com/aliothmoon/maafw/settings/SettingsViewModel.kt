@@ -7,7 +7,11 @@ import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.SystemApkInstaller
 import com.aliothmoon.maafw.domain.ProjectMetadata
 import com.aliothmoon.maafw.i18n.uiTextOf
+import com.aliothmoon.maafw.config.ActiveSlotProvider
+import com.aliothmoon.maafw.config.MultiSlotUserConfigurationStore
+import com.aliothmoon.maafw.config.SlotListStore
 import com.aliothmoon.maafw.privileged.PermissionGateway
+import com.aliothmoon.maafw.privileged.RemoteServiceManager
 import com.aliothmoon.maafw.project.ProjectRepository
 import com.aliothmoon.maafw.project.ProjectState
 import com.aliothmoon.maafw.update.AndroidAbi
@@ -65,6 +69,9 @@ class SettingsViewModel(
     private val currentVersion: String = BuildConfig.VERSION_NAME,
     /** 按安装包自己的 ABI 更新，不按设备：装 universal 的不会被换成单 ABI 包 */
     private val abi: AndroidAbi = AndroidAbi.fromPackageAbi(BuildConfig.MAFW_PACKAGE_ABI),
+    private val slotListStore: SlotListStore,
+    /** 类型化注入：删虚拟屏要调 forgetSlot，接口上没有这个方法 */
+    private val configurationStore: MultiSlotUserConfigurationStore,
     private val clockMillis: () -> Long = { System.nanoTime() / 1_000_000 },
 ) : ViewModel() {
 
@@ -125,6 +132,12 @@ class SettingsViewModel(
         )
     }.combine(appSettings.uiScale) { base, uiScale ->
         base.copy(uiScale = uiScale)
+    }.combine(appSettings.multiInstanceEnabled) { base, multiEnabled ->
+        base.copy(multiInstanceEnabled = multiEnabled)
+    }.combine(slotListStore.slots) { base, screens ->
+        base.copy(virtualScreens = screens)
+    }.combine(ActiveSlotProvider.flow) { base, slot ->
+        base.copy(activeSlot = slot)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
@@ -175,6 +188,35 @@ class SettingsViewModel(
             is SettingsIntent.SetAutoDownloadUpdate -> viewModelScope.launch {
                 if (updateSettingsLocked()) return@launch
                 appSettings.setAutoDownloadUpdate(intent.enabled)
+            }
+
+            is SettingsIntent.SetMultiInstanceEnabled -> viewModelScope.launch {
+                appSettings.setMultiInstanceEnabled(intent.enabled)
+            }
+
+            // 切屏只换「当前」，不动已连着的其它屏；连接仍由开始任务触发
+            is SettingsIntent.SelectVirtualScreen -> viewModelScope.launch {
+                if (!appSettings.multiInstanceEnabled.value) return@launch
+                RemoteServiceManager.switchActive(intent.slot)
+            }
+
+            SettingsIntent.CreateVirtualScreen -> viewModelScope.launch {
+                if (!appSettings.multiInstanceEnabled.value) return@launch
+                val next = (uiState.value.virtualScreens.maxOrNull() ?: 0) + 1
+                slotListStore.ensureSlot(next)
+                // 先建端口再切过去：界面渲染这块屏时连接器已就绪，不会出现「点了没反应」
+                RemoteServiceManager.portFor(next)
+                RemoteServiceManager.switchActive(next)
+            }
+
+            SettingsIntent.DeleteVirtualScreen -> viewModelScope.launch {
+                if (!appSettings.multiInstanceEnabled.value) return@launch
+                // 只删编号最大的那块非主屏：主屏是上游本来就有的，不能删
+                val target = uiState.value.virtualScreens.filter { it != 0 }.maxOrNull() ?: return@launch
+                RemoteServiceManager.releaseSlot(target)
+                configurationStore.forgetSlot(target)
+                slotListStore.dropSlot(target)
+                if (ActiveSlotProvider.current == target) ActiveSlotProvider.set(0)
             }
 
             is SettingsIntent.SetPipOnHome -> viewModelScope.launch {
