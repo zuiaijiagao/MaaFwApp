@@ -66,21 +66,19 @@ class PermissionManager(
     override val state: StateFlow<RemoteAccessState> = accessPort.state
 
     /**
-     * 服务连接态跟「当前在看的那块屏」
+     * 服务连接态跟着「当前在看的那块屏」
      *
-     * 定死在一路的话，多开时界面上的「服务已断开」提示指的是那一块，
-     * 正在看的这一路掉线反而不提示
+     * 固定成一个端口的话，切屏后掉线提示指着别的屏，正在看的那路掉线反而不提示。
      */
     @OptIn(ExperimentalCoroutinesApi::class)
     override val serviceState: StateFlow<PrivilegedServiceState> = ActiveSlotProvider.flow
         .flatMapLatest { slot ->
-            // portFor 会顺手把这一路的连接器造出来（warmUp）。这个属性在构造期就要赋值，
-            // 而 DI 建 PermissionManager 时 RemoteServiceManager 的 backendProvider 还没注入，
-            // 真去造连接器会在启动那一刻抛异常闪退——所以拿不到就退化成「未连接」，等真的订阅再说
+            // 构造期就要赋值，但此刻 backendProvider 还没注入：取不到就按「未连接」，
+            // 在这里造连接器会抛异常闪退，等真订阅了再说
             val port = runCatching { RemoteServiceManager.portOrNull(slot) }.getOrNull()
             port?.serviceState ?: flowOf(PrivilegedServiceState.Disconnected)
         }
-        // Lazily 而不是 Eagerly：没人订阅就不启动，别在构造期碰连接器
+        // Lazily：没人订阅就不启动，避免构造期碰连接器
         .stateIn(scope, SharingStarted.Lazily, PrivilegedServiceState.Disconnected)
 
     /**
@@ -91,16 +89,14 @@ class PermissionManager(
      * 轮询当场收摊，不必等连接态那条流转过来
      */
     /**
-     * 界面读的这一份必须跟「当前在看的那块屏」走
+     * 界面读的服务态必须跟当前屏
      *
-     * 之前这里定过一次门面端口，切屏之后读的还是原来那块屏：看门狗红点/掉线提示
-     * 会指着另一路，正在看的这一路崩了却毫无表示
+     * 早先固定用门面端口，切屏后看门狗红点仍指着上一块屏。
      */
     @OptIn(ExperimentalCoroutinesApi::class)
     override val watchdogState: StateFlow<WatchdogState> = ActiveSlotProvider.flow
         .flatMapLatest { slot ->
-            // 同 serviceState：构造期不能碰连接器。这里只认已经建好的那一路，
-            // 没建过就先按 IDLE，等真正开始跑这一路再跟
+            // 同 serviceState：构造期不碰连接器；没建过就先按 IDLE，开跑后再跟
             val port = runCatching { RemoteServiceManager.portOrNull(slot) }.getOrNull()
             port?.let { watchdogBySlot.getOrPut(slot) { watchdogFlow(it) } }
                 ?: flowOf(WatchdogState.IDLE)
@@ -222,9 +218,9 @@ class PermissionManager(
     }
 
     /**
-     * 权限卡上那行按钮的快路径：特权进程在线就地代授，不跳系统页
+     * 权限卡按钮的快路径：特权进程在线就地代授，不跳系统页
      *
-     * 只认那一位授没授成——全集代授里别的位失败与这次点击无关
+     * 只看这次点的那个权限位，别的位失败与这次点击无关。
      */
     override suspend fun quickGrant(permission: SystemPermission): Boolean {
         val bit = permission.grantBit

@@ -71,7 +71,7 @@ fun VirtualScreenGrid(
     /** 每块屏的实时帧率；没跑过的那块是 null，角标就不画 */
     fpsOf: (Int) -> StateFlow<Float?>,
     onAttachSurface: (Int, Surface) -> Unit,
-    /** 带上摘下来的那块面：只摘自己那块，别把刚接手的另一处（主预览）误摘 */
+    /** 带上摘下的那块面：只摘自己那块，别误摘刚接手的主预览 */
     onDetachSurface: (Int, Surface?) -> Unit,
     onToggleSelection: (Int) -> Unit,
     /** 双击一格：切到那块屏并回常规界面 */
@@ -132,7 +132,7 @@ private fun ScreenTile(
 ) {
     val attach = rememberUpdatedState(onAttachSurface)
     val detach = rememberUpdatedState(onDetachSurface)
-    // 这一格自己交出去的那块面：解绑只认它，免得把别的宿主（主预览/全屏）刚接上的那块摘掉
+    // 这一格自己交出的那块面：解绑只认它，别把别的宿主（主预览/全屏）刚接上的摘掉
     val attached = remember(slot) { mutableStateOf<Surface?>(null) }
 
     // 这一格从组合树里摘掉时把那块面还回去

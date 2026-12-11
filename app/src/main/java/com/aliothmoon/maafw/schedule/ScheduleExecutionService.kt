@@ -255,9 +255,8 @@ class ScheduleExecutionService : Service() {
         }
         syncConfigurationToSlot(strategy, targetSlot)
 
-        // 多开时用那块屏自己的运行件：进程级那份绑的是「当前屏」，后台到点触发时
-        // 当前屏多半是 0 号，任务会跑到错的实例上，日志也写进 0 号的记录器。
-        // 顺带不再切「当前屏」——定时不该把正在看界面的人换到别的屏去
+        // 用目标屏自己的运行件：进程级那份绑当前屏（后台触发时多半是 0 号），会跑错实例、日志也错
+        // 也不切「当前屏」——定时不该把正在看界面的人换走
         if (appSettings.multiInstanceEnabled.value) {
             val launchResult = multiRun.launchOnSlot(
                 slot = targetSlot,
@@ -298,8 +297,7 @@ class ScheduleExecutionService : Service() {
             return
         }
 
-        // 单开：规则指向的屏号必须就是 0 号，否则说明这条规则是多开时建的、
-        // 现在多开关了——落到当前屏上会跑错实例，比这条不跑更糟
+        // 单开：规则屏号必须是 0；否则是多开时建的规则，此时多开已关，落到当前屏会跑错实例
         if (targetSlot != 0) {
             Timber.w("Schedule %s targets slot %d while multi-instance is off, aborting", strategy.id, targetSlot)
             store.recordTrigger(strategy.id, TriggerResult.FAILED_START, message = getString(R.string.schedule_target_slot_missing), triggeredAt = now)
@@ -580,9 +578,9 @@ class ScheduleExecutionService : Service() {
     }
 
     /**
-     * 有在途触发就不摘 FGS：停了会把其他并发触发一起带走
+     * 有在途触发就不摘 FGS，否则会带走并发的其他触发
      *
-     * 按 [latestStartId] 停：其后又有 startForegroundService 排进来就停不掉，交给那一发自己收尾
+     * 按 [latestStartId] 停：之后又排进来的那一发自己收尾。
      */
     private fun stopIfIdle() {
         if (inFlight.get() > 0) return

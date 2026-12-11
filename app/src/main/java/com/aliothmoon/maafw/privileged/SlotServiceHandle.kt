@@ -15,15 +15,11 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 
 /**
- * 一块虚拟屏的**稳定**端口
+ * 一块虚拟屏的稳定端口
  *
- * [SlotServiceConnection] 是「这一次连接」：收掉之后它自己就废了（解绑、判卡协程停、
- * 连接态流冻在最后一个值）。但手里攥着它的东西活得比它久——运行件、预览、看门狗轮询
- * 都是建一次用很久。跑完一轮自动收屏、关闭目标应用、设置页删屏都会收掉连接，
- * 下一次再开始同一个屏号时，那些持有者拿到的仍是那个死掉的连接，于是再也连不上。
- *
- * 所以外面只碰这个句柄：它自己不会废，内部连接被收就置空，下一次调用现造一个。
- * 连接态与帧率这类订阅也随之换源，不会停在旧连接的最后一次读数。
+ * [SlotServiceConnection] 只代表「这一次连接」，收掉即作废；而运行件、预览、看门狗要跨轮次活着，
+ * 攥着旧连接就再也连不上。所以外面只碰这个句柄：里面连接被收就置空，下次调用现造一个，
+ * 连接态、帧率这类订阅也跟着换源。
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class SlotServiceHandle(
@@ -35,15 +31,15 @@ class SlotServiceHandle(
 
     private val scope = CoroutineScope(MaaDispatchers.Default + SupervisorJob())
 
-    /** 本类只服务一块屏，自己就是「当前路」 */
+    /** 只服务一块屏，自己就是当前路 */
     override val activeSlot: StateFlow<Int> = MutableStateFlow(slot).asStateFlow()
 
-    /** 内部连接一换就重新订阅：旧连接的流是死的，跟着它等于把界面钉在上一轮的读数上 */
+    /** 连接一换就重新订阅：旧连接的流是死的，跟着它界面会停在上一轮读数 */
     override val serviceState: StateFlow<PrivilegedServiceState> = current
         .flatMapLatest { it?.serviceState ?: flowOf(PrivilegedServiceState.Disconnected) }
         .stateIn(scope, SharingStarted.Eagerly, PrivilegedServiceState.Disconnected)
 
-    /** 现用的连接；没有就按需造一个（造的是连接器，不拉起进程） */
+    /** 现用连接；没有就按需造一个（只建连接器，不拉起进程） */
     fun connection(): SlotServiceConnection {
         current.value?.let { return it }
         return synchronized(this) {
@@ -54,14 +50,13 @@ class SlotServiceHandle(
         }
     }
 
-    /** 这次预热过没有；收掉之后不再自动重建，见 [warmUp] */
+    /** 是否预热过；收掉后不再自动重建，见 [warmUp] */
     private var warmed = false
 
     /**
-     * 只为让连接器先就位（界面马上要渲染这块屏）
+     * 只为让连接器先就位，界面马上要渲染这块屏
      *
-     * 只认「从没建过」这一次：收屏之后持有者再经门面读一眼服务态，不能又偷偷把连接造回来
-     * ——要真用（开跑、贴面）就得走 [connection]，那里才现造
+     * 只在「从没建过」时生效：收屏后再经门面读服务态不能把连接偷偷造回来，真用要走 [connection]。
      */
     fun warmUp(): SlotServiceHandle {
         if (!warmed) {
@@ -75,10 +70,10 @@ class SlotServiceHandle(
         return this
     }
 
-    /** 这条连接还在不在；收掉之后为 false */
+    /** 连接还在不在；收掉后为 false */
     fun hasConnection(): Boolean = current.value != null
 
-    /** 收掉这一次连接；句柄本身留着，持有它的调用方下次调用会拿到新造的那一个 */
+    /** 收掉这次连接；句柄保留，下次调用拿到新造的连接 */
     fun releaseConnection() {
         val released = synchronized(this) {
             current.value.also { current.value = null }

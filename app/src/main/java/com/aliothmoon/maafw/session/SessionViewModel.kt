@@ -235,20 +235,19 @@ class SessionViewModel(
     /**
      * 当前屏那一套运行件
      *
-     * 多开开着时，任务页上的一切（启停、进度、日志、预览、帧率）都得是**这一块屏自己**的：
-     * 五块屏各有自己的 RunnerPort / 预览端口 / 日志记录器，共用一个就等于所有屏都在看 1 号。
-     * 多开关着时为 null，仍走进程级单例，行为与改造前逐条相同
+     * 多开时任务页的一切（启停、进度、日志、预览、帧率）都得是这块屏自己的，
+     * 共用一套等于五块屏都在看 1 号。多开关着时才非空，否则仍走进程级单例。
      */
     @OptIn(ExperimentalCoroutinesApi::class)
     private val activeSession: Flow<SlotRunSession?> =
         combine(appSettings.multiInstanceEnabled, ActiveSlotProvider.flow, ::Pair)
             .flatMapLatest { (on, slot) -> flowOf(if (on) multiRun.session(slot) else null) }
 
-    /** 同步版：intent 处理当场要用「现在这块屏」的那一套 */
+    /** 同步版：intent 当场要用当前这块屏那套 */
     private fun activeSessionOrNull(): SlotRunSession? =
         if (appSettings.multiInstanceEnabled.value) multiRun.session(ActiveSlotProvider.current) else null
 
-    /** 任务页上那份进度就一直读当前屏的；换屏即换源 */
+    /** 任务页进度读当前屏那份，换屏即换源 */
     @OptIn(ExperimentalCoroutinesApi::class)
     private val activeRunner: Flow<RunnerState> =
         activeSession.flatMapLatest { it?.runnerPort?.state ?: runnerPort.state }
@@ -285,11 +284,11 @@ class SessionViewModel(
             initialValue = SessionUiState(),
         )
 
-    /** 当前屏的预览口：多开时是那一块屏自己的，单开时是进程级那一个 */
+    /** 当前屏的预览口：多开是这块屏自己的，单开是进程级的 */
     @OptIn(ExperimentalCoroutinesApi::class)
     private val activePreviewPort: Flow<PreviewPort> = activeSession.map { it?.previewPort ?: previewPort }
 
-    /** 同步版：intent 处理当场要往「现在这块屏」的端口上挂面 */
+    /** 同步版：intent 当场要往当前这块屏的端口挂面 */
     private fun activePreviewPortNow(): PreviewPort = activeSessionOrNull()?.previewPort ?: previewPort
 
     /**
@@ -303,22 +302,21 @@ class SessionViewModel(
     /**
      * 预览面按它重建，见 [PreviewPort.surfaceEpoch]
      *
-     * 这里是一条全局计数，而不是直接把各端口的那个交出去：换屏时新端口的 epoch 往往还是 0，
-     * 与上一块屏的值撞上，界面就不会重建 SurfaceView —— 那块面还连着上一路的进程，新一路接不上，
-     * 画面就停在上一个进程的最后一帧
+     * 用全局计数而不是各端口的 epoch：换屏时新端口往往还是 0，会与上一块屏撞上，
+     * 界面不重建 SurfaceView，画面就停在上一个进程的最后一帧。
      */
     private val _previewSurfaceEpoch = MutableStateFlow(0)
     val previewSurfaceEpoch: StateFlow<Int> = _previewSurfaceEpoch.asStateFlow()
 
-    /** FPS 每秒更新，独立成流避免整棵 UI 树跟着重组；多开时读当前屏那一份 */
+    /** FPS 每秒更新，独立成流免得整棵 UI 树跟着重组；多开读当前屏那份 */
     val gameFps: StateFlow<Float?> = activeSession
         .flatMapLatest { it?.fps ?: gameFpsWatcher.fps }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     /**
-     * 运行日志，同样单独一条流：一次长跑上千条，混进聚合态会让整棵树按日志频率重组
+     * 运行日志单独一条流：一次长跑上千条，混进聚合态会让整棵树按日志频率重组
      *
-     * 多开时每块屏各有一份记录器，这里跟当前屏走：切到五号就该看到五号在跑什么
+     * 多开时跟当前屏走：切到五号就显示五号在跑什么。
      */
     val runLog: StateFlow<RunLogSnapshot> = activeSession
         .flatMapLatest { it?.journal?.runLog ?: recorder.runLog }
@@ -345,8 +343,8 @@ class SessionViewModel(
     private val localeReloadPending = AtomicBoolean(false)
 
     init {
-        // 换屏就把上一块屏的面摘回来：设置页那颗「切到某块屏」不走这里的 switchScreen，
-        // 不摘的话旧进程会一直握着一块已经销毁的 Surface 往里画
+        // 换屏先摘掉上一块屏的面：设置页「切到某块屏」不走 switchScreen，
+        // 不摘的话旧进程会一直往已销毁的 Surface 画
         viewModelScope.launch {
             var last = ActiveSlotProvider.current
             ActiveSlotProvider.flow.collect { slot ->
@@ -368,7 +366,7 @@ class SessionViewModel(
         viewModelScope.launch {
             for (intent in intents) handle(intent)
         }
-        // 端口自己要换面（同一块屏换了特权进程）时，也推进全局那一条 epoch，让界面重取一块
+        // 端口自己换面（同屏换了特权进程）时也推进全局 epoch，让界面重取一块
         viewModelScope.launch {
             activePreviewPort.flatMapLatest { it.surfaceEpoch }
                 .collect { _previewSurfaceEpoch.update { value -> value + 1 } }
@@ -437,7 +435,7 @@ class SessionViewModel(
     /**
      * 批量里哪块没起来，就地为它报一句
      *
-     * 网格页没有逐块的确认框与前置检查弹窗，不报的话按了「开始」看着毫无反应
+     * 网格页没有逐块确认与前置检查，不报的话按「开始」看着毫无反应。
      */
     private fun reportSlotOutcome(slot: Int, result: RunLaunchResult) {
         val screen = uiTextOf(R.string.schedule_batch_screen, slot + 1)
@@ -463,7 +461,7 @@ class SessionViewModel(
 
             is RunLaunchResult.Blocked -> emitEffect(SessionEffect.ShowMessage(result.reason))
 
-            // 批量没有确认框：把这句原样报出来，用户自己回任务页去点确认
+            // 批量没有确认环节：原样报出来，让用户回任务页点确认
             is RunLaunchResult.NeedsConfirmation -> emitEffect(
                 SessionEffect.ShowMessage(
                     uiTextOf(R.string.msg_screen_needs_confirmation, screen, result.prompt),
@@ -473,43 +471,42 @@ class SessionViewModel(
     }
 
     /**
-     * 停掉勾选的那几块屏的任务：没勾任何屏时就是当前这一块
+     * 停掉勾选那几块屏的任务，没勾就是当前这块
      *
-     * 只停任务，屏与游戏留着——与任务页那颗「停止」同义，见 MultiRunCoordinator.stopTasksOnly
+     * 只停任务，屏和游戏留着，与任务页的「停止」同义，见 MultiRunCoordinator.stopTasksOnly。
      */
     fun stopSelectedScreens() {
         val picked = uiState.value.slotSelection.ifEmpty { listOf(ActiveSlotProvider.current) }
         picked.forEach(multiRun::stopTasksOnly)
     }
 
-    /** 停掉本次多开拉起的全部任务；屏同样留着，要收屏用「关闭目标应用」或等它跑完 */
+    /** 停掉本次多开的全部任务；屏留着，收屏走「关闭目标应用」或等跑完 */
     fun stopAllScreens() {
         multiRun.stopAll()
     }
 
     /**
-     * 网格里某格拿到自己的面：一律往**那一格自己**的端口上贴
+     * 网格某格拿到自己的面：一律贴到那一格自己的端口上
      *
-     * 不再有「当前屏借主预览口」这一说：任务页要的那块面就是当前屏端口的，格子接过去等于顶替它，
-     * 两边本来就该是同一个端口（多开时每块屏只有一个预览口）
+     * 不再有「当前屏借主预览口」：格子接过去就是顶替，两边本来就该是同一个端口。
      */
     fun attachScreenSurface(slot: Int, surface: Surface) {
         multiRun.previewPortOf(slot).attachSurface(surface)
     }
 
     /**
-     * 某一格撤下来时收回它那块面
+     * 某一格撤下时收回它那块面
      *
-     * 指名摘：同一块屏的预览口可能刚被主预览或全屏接过去，无条件摘会把那边清成黑的
+     * 指名摘：同一端口可能刚被主预览或全屏接过去，无条件摘会清成黑的。
      */
     fun detachScreenSurface(slot: Int, surface: Surface?) {
         multiRun.existingSession(slot)?.previewPort?.detachSurface(surface)
     }
 
     /**
-     * 全屏里左黑带上/下滑切到相邻一块**正在跑**的屏；夹在中间的未启动屏直接跳过
+     * 全屏左带切到相邻一块**正在跑**的屏，夹在中间的未启动屏跳过
      *
-     * [delta] 只取 ±1：+1 往下翻、-1 往上翻
+     * [delta] 只取 ±1：+1 下一块、-1 上一块。
      */
     fun stepScreen(delta: Int) {
         if (!uiState.value.multiInstanceEnabled) return
@@ -554,15 +551,14 @@ class SessionViewModel(
     /**
      * 切当前屏
      *
-     * 三件事都得做，缺一样就是「切过去没画面 / 日志还是上一块屏的」：
-     * 把旧那一路的面摘掉、把界面指向新的那一路，再推进一次 epoch 让界面**换一块新 Surface**
-     * （旧那块还被上一个特权进程的 EGL 连着，新进程接不上）
+     * 三件事缺一不可：摘掉旧那路的面、把界面指向新那路、推进 epoch 让界面换一块新 Surface
+     * （旧那块还被上一个特权进程的 EGL 连着，新进程接不上）。
      */
     private fun switchScreen(slot: Int) {
         val previous = ActiveSlotProvider.current
         if (previous == slot) return
         multiRun.existingSession(previous)?.previewPort?.detachSurface()
-        // 单开路径上那一个（多开时用不到，摘下也是无害的）
+        // 单开路径那一个（多开时用不到，摘下也无害）
         previewPort.detachSurface()
         RemoteServiceManager.switchActive(slot)
         _previewSurfaceEpoch.update { value -> value + 1 }
@@ -866,8 +862,8 @@ class SessionViewModel(
 
             // 运行模式在 prepare 阶段读一次就固定，运行中改会让这轮的屏与下轮的判定对不上
             is SessionIntent.SetRunMode -> guarded {
-                // 前台模式只有一块应用内预览，撑不起多路：切过去先把多开收干净，
-                // 否则底下几块屏还在跑，界面上却已经没有它们的入口
+                // 前台模式只有一块应用内预览，撑不起多路：先收干净多开，
+                // 否则底下几块屏还在跑，界面上却已经没有入口
                 if (intent.mode == RunMode.FOREGROUND && appSettings.multiInstanceEnabled.value) {
                     disableMultiInstanceForForeground()
                 }
@@ -947,11 +943,11 @@ class SessionViewModel(
             }
 
             is SessionIntent.DetachPreviewSurface -> {
-                // 只在「手上这块就是它」时才摘：Grid 格子已经接过去、或已经换了屏，这次迟到的解绑认空
+                // 只在手上这块就是它时才摘：格子已接过去或已换屏，这次迟到的解绑认空
                 intent.surface?.let { surface -> activePreviewPortNow().detachSurface(surface) }
             }
 
-            // 触点发给「现在这块屏」：多开时进程级那个端口属于 0 号，发过去等于点错了屏
+            // 触点发给当前这块屏：进程级端口属于 0 号，发过去等于点错屏
             is SessionIntent.PreviewTouch -> {
                 val port = activePreviewPortNow()
                 when (intent.action) {
@@ -973,7 +969,7 @@ class SessionViewModel(
 
             SessionIntent.RefreshPermissions -> permissionGateway.refresh()
 
-            // 多开时只清当前屏那一份，别把别的屏正在跑的日志一起抹了
+            // 多开只清当前屏那份日志，别把别的屏正在跑的抹了
             SessionIntent.ClearRunLog -> (activeSessionOrNull()?.journal ?: recorder).clear()
         }
     }
@@ -993,7 +989,7 @@ class SessionViewModel(
     private suspend fun closeTargetApp() {
         val service = servicePort.serviceOrNull()
         if (service == null) {
-            // 当前屏还没连过（没跑过）：多开下这颗按钮仍然要收掉这一路的屏
+            // 当前屏还没连过（没跑过）：多开下这颗按钮仍要收掉这一路的屏
             if (appSettings.multiInstanceEnabled.value) {
                 multiRun.stopSlot(ActiveSlotProvider.current)
             }
@@ -1009,7 +1005,7 @@ class SessionViewModel(
             // 卡死已重启特权进程、进程已死，两种情况屏都随进程没了
             Timber.w(e, "stopVirtualDisplay failed")
         }
-        // 多开：关目标应用就是「收掉这一路」——连接与进程一起收，屏随之消失，下次开始重新拉起
+        // 多开：关目标应用＝收掉这一路，连接与进程一起收，屏消失，下次重新拉起
         if (appSettings.multiInstanceEnabled.value) {
             multiRun.stopSlot(ActiveSlotProvider.current)
         }
@@ -1062,15 +1058,13 @@ class SessionViewModel(
     }
 
     /**
-     * 写锁看的是**当前这块屏**在不在跑
+     * 写锁看当前这块屏在不在跑
      *
-     * 多开时进程级那个运行件是 0 号的：拿它做判断，五号在跑也拦不住改配置，
-     * 反过来 0 号在跑会把正在看的别的屏一起锁死
+     * 进程级运行件是 0 号的：拿它判断，五号在跑也拦不住改配置，0 号在跑又会把别的屏锁死。
      */
-    /** 切前台模式时收掉多开：停任务、收进程、视角回 1 号，再把开关关掉 */
+    /** 切前台时收掉多开：停任务、收进程、视角回 1 号，再关开关 */
     private suspend fun disableMultiInstanceForForeground() {
-        // 0 号也要收：切到前台后任务页改读进程级那份运行件，0 号若在 session 里跑着，
-        // 界面会显示空闲而游戏里还在动。逐块等它收完再关开关
+        // 0 号也要收：切前台后任务页读进程级那份，0 号若在 session 里跑着会显示空闲但游戏还在动
         val all = slotListStore.slots.first()
         all.forEach { multiRun.stopSlotSuspend(it) }
         ActiveSlotProvider.set(0)
@@ -1227,7 +1221,7 @@ class SessionViewModel(
             TaskSurface.InApp -> RunTrigger.Manual
             TaskSurface.Overlay -> RunTrigger.Overlay
         }
-        // 多开开着时，点的是**当前屏**那颗开始：只拉这一块，日志也落它自己那份
+        // 多开点的是当前屏那颗开始：只拉这一块，日志也落它自己那份
         val session = activeSessionOrNull()
         val result = if (session != null) {
             multiRun.startSlot(session.slot, trigger, acknowledged, startFromInstanceId)
@@ -1292,7 +1286,7 @@ class SessionViewModel(
     }
 
     private suspend fun stop() {
-        // 多开：停的是当前这一块的任务，屏与游戏留着（与网格里那颗「停止」同一套语义）
+        // 多开：只停当前这块的任务，屏和游戏留着（与网格那颗「停止」同义）
         val session = activeSessionOrNull()
         if (session != null) {
             multiRun.stopTasksOnly(session.slot)

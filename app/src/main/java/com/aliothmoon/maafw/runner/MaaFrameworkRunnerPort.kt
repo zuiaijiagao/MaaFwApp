@@ -80,11 +80,9 @@ class MaaFrameworkRunnerPort(
      */
     private val slot: Int = PRIMARY_SLOT,
     /**
-     * 登记到全局忙态表时用的键；null 表示不登记
+     * 登记到全局忙态表用的键，null 表示不登记
      *
-     * 进程级那一套绑的是「当前屏」，固定占 0 号键，多开时会把 0 号屏自己那一套的状态覆盖掉
-     * （同一块屏两个对象抢写一个键，谁后写谁赢）。所以它改用 [PROCESS_LEVEL_BUSY_KEY] 这个哨兵键，
-     * 与真实屏号分开
+     * 进程级这套绑的是「当前屏」，固定占 0 号键会和 session(0) 抢写，所以用 [PROCESS_LEVEL_BUSY_KEY]。
      */
     private val busyKey: Int? = slot,
 ) : RunnerPort {
@@ -93,9 +91,9 @@ class MaaFrameworkRunnerPort(
     override val state: StateFlow<RunnerState> = _state.asStateFlow()
 
     /**
-     * 登记到全局的「哪几块屏在跑」，前台保活与屏保靠它判断还有没有别人在跑
+     * 登记「哪几块屏在跑」，前台保活与屏保靠它判断
      *
-     * 多屏同时跑时，任一块结束都不该把保活撤掉；这个 registry 只做汇总，不反向驱动状态
+     * 只做汇总：任一块结束都不撤保活，也不反向驱动状态。
      */
     init {
         val key = busyKey
@@ -432,9 +430,9 @@ class MaaFrameworkRunnerPort(
     }
 
     /**
-     * MaaFramework 的日志目录：0 号沿用原版 `log/`，别的屏各占 `log/slotN/`
+     * MaaFramework 日志目录：0 号用 `log/`，其他屏各用 `log/slotN/`
      *
-     * 多开时五个特权进程同时往一个 maa.log 里写会互相覆盖，拆开之后一屏一份
+     * 多开时五个进程写同一个 maa.log 会互相覆盖。
      */
     private fun runLogDir(): File =
         if (slot == PRIMARY_SLOT) {
@@ -577,9 +575,9 @@ class MaaFrameworkRunnerPort(
     }
 
     /**
-     * 原样转成事件，两段分开带；按前缀分类是消费方的事，这里不预先拼串也不丢字段
+     * 原样转成事件，两段分开带；分类交给消费方
      *
-     * PI 声明了模板就只投递模板：那句话是作者写给用户的，同一条回调再刷一份原始转储只是噪音
+     * PI 声明了模板就只投模板，不再额外刷一份原始转储。
      */
     private fun toRunnerEvent(message: String, detailsJson: String): RunnerEvent {
         if (message.isEmpty()) return RunnerEvent.MalformedCallback(detailsJson)

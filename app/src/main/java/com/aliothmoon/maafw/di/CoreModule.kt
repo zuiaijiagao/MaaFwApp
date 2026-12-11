@@ -66,7 +66,7 @@ val coreModule = module {
     single { MultiSlotUserConfigurationStore(androidContext(), get()) }
     single<UserConfigurationStore> { get<MultiSlotUserConfigurationStore>() }
     single { SlotListStore(androidContext()) }
-    // 定时页要横着看所有屏判断「绑定的配置还在不在」，这里单独收一份
+    // 定时页判断「绑定配置还在不在」要跨全屏，单独收一份 id 集合
     single { SlotConfigurationIds(get(), get()) }
 
     single { AppSettingsManager(androidContext()) }

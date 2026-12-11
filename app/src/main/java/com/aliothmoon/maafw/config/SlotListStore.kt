@@ -36,10 +36,9 @@ class SlotListStore(context: Context) {
     private val _maxSlot = MutableStateFlow<Int?>(null)
 
     /**
-     * 建到第几号屏的内存镜像；还没读过时为 null
+     * 建到第几号屏的内存镜像，没读到过为 null
      *
-     * 前台保活服务要在同步路径上判「有没有屏」——它等不到 DataStore 的首次发射，
-     * 所以这里留一份随读写同步更新的值
+     * 前台服务在同步路径上要判「有没有屏」，等不到 DataStore 首次发射，所以这里随读写同步更新。
      */
     val maxSlot: StateFlow<Int?> = _maxSlot.asStateFlow()
 

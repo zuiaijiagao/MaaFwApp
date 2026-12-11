@@ -25,7 +25,7 @@ const val MAX_PREVIEW_CONTACTS = 16
 /**
  * 预览上的一次触点，坐标在虚拟屏坐标系
  *
- * [action] 只取 DOWN / MOVE / UP：POINTER_DOWN / POINTER_UP 折进前两者，第几根手指看 [contact]
+ * [action] 只取 DOWN/MOVE/UP：POINTER_* 折进来，第几根手指看 [contact]。
  */
 data class PreviewTouchMarker(
     val id: Long,
@@ -57,9 +57,9 @@ interface PreviewPort {
     fun attachSurface(surface: Surface)
 
     /**
-     * [expected] 非空时只在手上这块就是它才摘
+     * 非空时只在「手上这块就是它」才摘
      *
-     * 主预览那张面被网格格子顶替后，迟到的解绑（intent 排队晚于格子 attach）不能把格子的面摘掉
+     * 主预览的面被网格格子顶替后，迟到的解绑不能把格子的面摘掉。
      */
     fun detachSurface(expected: Surface? = null)
 
@@ -153,7 +153,7 @@ class RemotePreviewPort(
     }
 
     override fun detachSurface(expected: Surface?) {
-        // 手上这块已经换成别人的了（网格格子接了过去），这次解绑就作废
+        // 手上这块已被别的宿主接走，这次解绑作废
         val owned = synchronized(this) {
             if (expected != null && current.get() !== expected) return@synchronized false
             true

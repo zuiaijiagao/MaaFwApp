@@ -147,14 +147,13 @@ class ScheduleViewModel(
         .distinctUntilChanged()
 
     /**
-     * 任一虚拟屏上都还在的配置 id
+     * 所有虚拟屏上都还在的配置 id
      *
-     * 配置跟屏走：播种到子屏时配置换成了新 id，规则绑的那份只存在建它的那块屏上。
-     * 判「已删除」必须横着看所有屏——只看当前屏，切一块屏就会误报一次
+     * 播种到子屏会换新 id，规则绑的那份只在建它的屏上；判「已删除」得看全部屏。
      */
     private val boundConfigurationIds: Flow<Set<String>> = slotConfigurationIds.present
 
-    /** 候选列表取当前屏的名字，缺不缺失看所有屏：两件事分开取，再合成一份 */
+    /** 名字取当前屏那份，缺不缺失看全部屏：两件事分开取再合并 */
     private data class ConfigurationView(
         val snapshot: ConfigurationSnapshot,
         val presentIds: Set<String>,

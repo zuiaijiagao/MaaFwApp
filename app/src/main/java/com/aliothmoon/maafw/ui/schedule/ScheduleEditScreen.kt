@@ -140,7 +140,7 @@ fun ScheduleEditScreen(
         mutableStateOf<Map<Int, List<Pair<String, String>>>>(emptyMap())
     }
     var expandedScreen by remember { mutableStateOf<Int?>(null) }
-    /** 逐屏配置还没读出来时界面先用当前屏那份兜底，读出来就不再用兜底 */
+    /** 逐屏配置没读出来前先用当前屏那份兜底，读出来就停用 */
     var screenConfigsLoaded by remember { mutableStateOf(false) }
     LaunchedEffect(slots) {
         screenConfigs = slots.associateWith { slot ->
@@ -300,8 +300,7 @@ fun ScheduleEditScreen(
                 }
             }
 
-            // 单屏规则要列**这块屏自己**的配置：配置跟屏走，在别的屏上打开这条规则时
-            // 拿当前屏那份列表，会把仍然存在的绑定读成「已删除」，一选还把规则挪了配置
+            // 单屏规则要列这块屏自己的配置：配置跟屏走，拿当前屏那份会把仍在的绑定读成「已删除」
             val singleTargetSlot = pickedScreens.firstOrNull() ?: draft.targetSlot
             val singleScreenConfigs = if (screenConfigsLoaded) {
                 screenConfigs[singleTargetSlot].orEmpty()

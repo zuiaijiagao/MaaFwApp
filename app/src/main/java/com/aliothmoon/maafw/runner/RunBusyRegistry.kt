@@ -17,9 +17,9 @@ import kotlinx.coroutines.flow.update
 object RunBusyRegistry {
 
     /**
-     * 进程级那套运行件的键
+     * 进程级运行件的键
      *
-     * 它绑的是「当前屏」，不是 0 号屏自己；固定占 0 会与 session(0) 抢同一个键
+     * 它绑「当前屏」而非 0 号屏，固定占 0 会和 session(0) 抢同一个键。
      */
     const val PROCESS_LEVEL_BUSY_KEY: Int = -1
 

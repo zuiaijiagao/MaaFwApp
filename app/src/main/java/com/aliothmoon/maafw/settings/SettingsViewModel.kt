@@ -60,7 +60,7 @@ import kotlin.time.Duration.Companion.milliseconds
 /**
  * 设置页的 Activity 作用域会话
  *
- * 后端与 app 级设置在这里；运行配置仍由 SessionViewModel 持有，避免两颗状态互相抢写。
+ * 后端与 app 级设置放这里；运行配置仍归 SessionViewModel，避免两处状态互相抢写。
  */
 @OptIn(FlowPreview::class)
 class SettingsViewModel(
@@ -76,7 +76,7 @@ class SettingsViewModel(
     private val slotListStore: SlotListStore,
     /** 类型化注入：删虚拟屏要调 forgetSlot，接口上没有这个方法 */
     private val configurationStore: MultiSlotUserConfigurationStore,
-    /** 删屏 / 关多开要把那一路的任务与进程收干净，与网格里那颗「停止」同一套语义 */
+    /** 删屏/关多开要把这一路的任务与进程收干净，与网格「停止」同义 */
     private val multiRun: MultiRunCoordinator,
     private val clockMillis: () -> Long = { System.nanoTime() / 1_000_000 },
 ) : ViewModel() {
@@ -198,9 +198,8 @@ class SettingsViewModel(
 
             is SettingsIntent.SetMultiInstanceEnabled -> viewModelScope.launch {
                 val wasEnabled = appSettings.multiInstanceEnabled.value
-                // 单开那一轮还在跑就不能切多开：切过去后任务页读的是 session(0)，
-                // 而任务实际跑在进程级那份运行件上，界面会显示「空闲」任务却还在动。
-                // 键不再固定是 0（进程级那套用哨兵键），所以按「有任何一路在跑」判
+                // 单开那轮还在跑就不能开多开：切过去后任务页读 session(0)，任务却在进程级运行件上
+                // 键不再固定为 0（进程级用哨兵键），按「有任何一路在跑」判
                 if (!wasEnabled && intent.enabled &&
                     RunBusyRegistry.allStates.value.values.any { it.phase.isBusy }
                 ) {
@@ -209,8 +208,8 @@ class SettingsViewModel(
                     )
                     return@launch
                 }
-                // 多开必须是后台模式：前台模式只有一块应用内预览，几块屏同时跑没有宿主。
-                // 与其等开跑时被前置检查一块块挡下，不如开的当下就把模式切过去
+                // 多开必须后台模式：前台只有一块应用内预览，几块屏没有宿主；
+                // 开的时候就切过去，别等开跑被前置检查一块块挡下
                 if (intent.enabled && appSettings.runMode.value != RunMode.BACKGROUND) {
                     appSettings.setRunMode(RunMode.BACKGROUND)
                     effectChannel.trySend(
@@ -218,13 +217,12 @@ class SettingsViewModel(
                     )
                 }
                 appSettings.setMultiInstanceEnabled(intent.enabled)
-                // 关掉多开不是只关开关：底下还连着 1..N 号屏的进程，游戏还在里面跑，
-                // 不收掉就成了界面看不见、内存照样占着的幽灵进程
+                // 关多开不只是关开关：1..N 号屏的进程还连着、游戏还在跑，
+                // 不收掉就成了看不见却仍占内存的进程
                 if (wasEnabled && !intent.enabled) {
                     val all = slotListStore.slots.first()
-                    // 逐块按「收掉这一路」处理并等它收完：0 号也要收——关掉多开后任务页改读进程级那份，
-                    // 0 号若在 session 里跑着就成了「界面空闲、游戏里还在动」；
-                    // 而且不能先解绑再停，那样任务会被连着进程一起抽走
+                    // 逐块按「收掉这一路」处理并等它收完；0 号也收（关掉后任务页读进程级那份）
+                    // 不能先解绑再停，那样任务会被连进程一起抽走
                     all.forEach { multiRun.stopSlotSuspend(it) }
                     ActiveSlotProvider.set(0)
                 }
@@ -249,8 +247,8 @@ class SettingsViewModel(
                 if (!appSettings.multiInstanceEnabled.value) return@launch
                 // 只删编号最大的那块非主屏：主屏是上游本来就有的，不能删
                 val target = uiState.value.virtualScreens.filter { it != 0 }.maxOrNull() ?: return@launch
-                // 那块屏要是还在跑，光解绑连接等于把任务连人带屏一起抽走：先按「收掉这一路」停掉
-                // （停任务 + 收进程），等它收完再落配置与编号，否则同号屏重建会读到半播状态
+                // 屏还在跑的话光解绑会把任务连人带屏抽走：先按「收掉这一路」停掉并等收完，
+                // 再落配置与编号，否则同号屏重建会读到半截状态
                 multiRun.stopSlotSuspend(target)
                 configurationStore.forgetSlot(target)
                 slotListStore.dropSlot(target)

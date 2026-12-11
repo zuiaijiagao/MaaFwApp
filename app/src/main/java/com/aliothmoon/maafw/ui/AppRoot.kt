@@ -792,7 +792,7 @@ fun AppRoot(
             FullscreenPreview(
                 resolution = fullscreenResolution,
                 onExit = { previewFullscreen = false },
-                // 左带上横滑/竖滑切相邻一块，中间没在跑的屏跳过
+                // 左带横滑/竖滑切相邻一块，中间没在跑的屏跳过
                 onSwipeNext = if (state.multiInstanceEnabled) viewModel::stepScreenNext else null,
                 onSwipePrev = if (state.multiInstanceEnabled) viewModel::stepScreenPrev else null,
                 screens = if (state.multiInstanceEnabled) state.virtualScreens else emptyList(),

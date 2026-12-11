@@ -99,13 +99,10 @@ class RunForegroundService : Service() {
         }.stateIn(serviceScope, SharingStarted.Eagerly, RunnerState())
 
     /**
-     * 通知正文的状态句跟着「正在跑的那块屏」走
+     * 通知正文的进度句跟「正在跑的那块屏」走
      *
-     * 每块屏的日志记录器是各建的一份，服务原先读进程级那份（0 号）：五号屏在跑，
-     * 通知里写的却是 0 号屏的进度句，两块屏的任务名对不上
-     *
-     * 同时把屏号带出来：常驻通知只有一条（一个前台服务只能挂一条），多开时正文里
-     * 不写明是哪块屏，一眼看不出它说的是几号
+     * 每块屏各有一份记录器，原先读进程级那份（0 号），五号屏在跑却显示 0 号的进度。
+     * 屏号一并带出：常驻通知只有一条，多开时正文要写明是几号屏。
      */
     private data class BusyStatus(val slot: Int?, val text: String?)
 
@@ -113,18 +110,17 @@ class RunForegroundService : Service() {
     private val effectiveStatus: kotlinx.coroutines.flow.Flow<BusyStatus> =
         combine(runnerPort.state, RunBusyRegistry.allStates, appSettings.multiInstanceEnabled) { own, others, multi ->
             val slot = if (own.phase.isBusy) {
-                // 门面在跑＝单开那条进程级通道；多开时门面恒空闲，正常走下面那支
+                // 门面在跑＝单开的进程级通道；多开时门面恒空闲，走下面那支
                 0
             } else {
-                // 只认真实屏号：进程级那套用哨兵键登记（-1），不能拿来当「第几块屏」取记录器
+                // 只认真实屏号：进程级用哨兵键 -1 登记，不能拿来取记录器
                 others.entries
                     .filter { it.key >= 0 && it.value.phase.isBusy }
                     .minByOrNull { it.key }?.key ?: 0
             }
-            // 多开关着才有按屏的记录器；关掉之后 session 还留着（下次复用），
-            // 但它的记录器是上一次那轮的，读它通知正文会停在旧任务上
+            // 只有多开才有按屏记录器；关掉多开后 session 还留着，但那份是上一轮的，读会停在旧任务
             val source = if (multi) RunJournalRegistry.forSlot(slot) ?: recorder else recorder
-            // 多开关着才值得写屏号：单开时「虚拟屏一」对用户是没用的前缀
+            // 多开才写屏号：单开加个「虚拟屏一」前缀没意义
             (slot.takeIf { multi } to source)
         }.distinctUntilChanged().flatMapLatest { (slot, source) ->
             source.liveUpdateStatus.map { BusyStatus(slot, it) }
@@ -133,7 +129,7 @@ class RunForegroundService : Service() {
     /** 通知刷新节流的上次落点；MaaFramework 的进度回调能一秒来好几条 */
     private var lastUpdateAt = 0L
 
-    /** 上一次真发出去的正文；与阶段一起用来挡掉「什么都没变的重发」 */
+    /** 上次真发出去的正文，与阶段一起挡掉没变化的重发 */
     private var lastNotifiedStatus: BusyStatus? = null
 
     private var focusChannelReady = false
@@ -171,10 +167,9 @@ class RunForegroundService : Service() {
     }
 
     /**
-     * 还该不该钉在前台
+     * 还该不该留在前台
      *
-     * 除了「有任务在跑」，只要有虚拟屏连着也算：屏里放着游戏，任务停下之后用户还要继续
-     * 手动操作，这时候撤了保活，后台的屏随时会被系统回收，表现成「放着没动自己没了」
+     * 不止「有任务在跑」：屏里有游戏，停下后用户还要手动操作，撤了保活后台的屏会被系统回收。
      */
     private fun shouldKeepAlive(state: RunnerState): Boolean =
         state.phase.isBusy || screenPresence()
@@ -183,9 +178,9 @@ class RunForegroundService : Service() {
         runCatching { RemoteServiceManager.slots.connectedSlots().isNotEmpty() }.getOrDefault(false)
 
     /**
-     * 屏有没有：屏被收掉时上面的忙态流不会再变，得靠这条轮询把服务放下来
+     * 屏有没有：屏被收掉后忙态流不再变化，得靠这条轮询把服务放下来
      *
-     * 只在服务活着的时候转（有屏才轮询），屏收完服务自己走人
+     * 只在服务活着时转（有屏才轮询）。
      */
     private fun screenPresenceFlow(): kotlinx.coroutines.flow.Flow<Boolean> = flow {
         while (true) {
@@ -227,8 +222,8 @@ class RunForegroundService : Service() {
     private suspend fun observeProgress() {
         var lastPostedPhase: RunnerPhase? = null
         var idlePosted = false
-        // 展示方式、样式与闸门也算输入：设置里换了方式或样式、闸门拿到了，都要立刻重发一帧
-        // combine 最多接五个流：把「状态 + 正文」先并成一个，再跟其余三项并
+        // 展示方式、样式、闸门也算输入：设置一改或闸门拿到就立刻重发一帧
+        // combine 最多五个流，先把「状态 + 正文」并成一个
         combine(
             combine(effectiveState, effectiveStatus) { state, status -> state to status },
             screenPresenceFlow(),
@@ -245,7 +240,7 @@ class RunForegroundService : Service() {
                 return@collectLatest
             }
             if (!state.phase.isBusy) {
-                // 屏留着、任务停了：换成「就绪」的一帧，之后不再按帧刷
+                // 屏留着但任务停了：发一帧「就绪」，之后不再按帧刷
                 lastPostedPhase = null
                 if (!idlePosted) {
                     idlePosted = true
@@ -262,8 +257,7 @@ class RunForegroundService : Service() {
                 stopNow()
                 return@collectLatest
             }
-            // 阶段与正文都没变就别重发：屏在的时候 presence 每两秒跳一次，
-            // 不挡的话通知栏会一直闪
+            // 阶段和正文都没变就不重发：屏在时 presence 每两秒跳一次，否则通知栏一直闪
             if (state.phase == lastPostedPhase && status == lastNotifiedStatus) return@collectLatest
             lastUpdateAt = SystemClock.elapsedRealtime()
             lastPostedPhase = state.phase
@@ -349,9 +343,9 @@ class RunForegroundService : Service() {
     }
 
     /**
-     * 还闸门；拿闸门的协程还在路上就等它拿完再还，否则晚到的 acquire 会让 xmsf 一直断着
+     * 还闸门；拿闸门的协程还在路上就等它拿完，否则晚到的 acquire 会让 xmsf 一直断着
      *
-     * 等待放到应用级作用域：服务的作用域此刻可能正在取消
+     * 等待用应用级作用域，服务作用域此刻可能正在取消。
      */
     private fun releaseIslandGate() {
         val job = islandGateJob ?: return
@@ -429,7 +423,7 @@ class RunForegroundService : Service() {
     companion object {
         private const val NOTIFICATION_ID = 1001
 
-        /** 屏还在、任务不在时，多久查一次「屏是否已经被收掉」 */
+        /** 屏还在、任务不在时，隔多久查一次屏是否已被收掉 */
         private const val SCREEN_FOLLOW_UP_MS = 2_000L
 
         private const val MIN_UPDATE_INTERVAL_MS = 1_000L

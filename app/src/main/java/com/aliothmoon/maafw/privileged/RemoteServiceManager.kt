@@ -86,14 +86,13 @@ object RemoteServiceManager : PrivilegedServicePort {
     private fun active(): PrivilegedServicePort = slots.activePort()
 
     /**
-     * 指定虚拟屏的端口；第一次取会实例化该路的连接器，但不会拉起进程
+     * 取某块屏的端口，首次取会建连接器但不拉起进程
      *
-     * 发出去的是稳定句柄，不是这一次连接：收屏之后持有它的人再调用会拿到新连接
-     * （详见 [SlotServiceHandle]）
+     * 给出的是稳定句柄，收屏后再调用会拿到新连接，见 [SlotServiceHandle]。
      */
     fun portFor(slot: Int): SlotServiceHandle = slots.port(slot)
 
-    /** 已经建过的那一路；没有就返回 null，不会顺手造连接器 */
+    /** 已建好的那一路；没有就返回 null，不顺便建连接器 */
     fun portOrNull(slot: Int): SlotServiceHandle? = slots.portOrNull(slot)
 
     /** 切换「当前虚拟屏」；只影响门面与界面，已连着的其它路不受影响 */

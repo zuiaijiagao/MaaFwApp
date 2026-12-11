@@ -90,7 +90,7 @@ object SlotRunSessionFactory {
     /**
      * 只造一个预览口
      *
-     * 网格页每格都要一块面，但那会儿还没开跑；走 [create] 会把整套运行件都建出来
+     * 网格每格都要面但还没开跑，走 [create] 会把整套运行件建出来。
      */
     fun createPreviewPort(slot: Int): PreviewPort {
         val koin = GlobalContext.get()
@@ -152,7 +152,7 @@ object SlotRunSessionFactory {
             slot = slot,
         )
 
-        // 保活服务的通知要按「这一路」取状态句，登记进按屏索引
+        // 记录器按屏登记，保活通知才能取到这一路的状态句
         RunJournalRegistry.register(slot, journal)
 
         sinkRef = AccessibilityTextInputSink(
@@ -187,8 +187,7 @@ object SlotRunSessionFactory {
             servicePort = servicePort,
         )
 
-        // 界面先建过预览口就沿用：不然网格上那块面挂在这条口上，运行件自己又造一条，
-        // 两条口各自攥同一块 Surface，画面会互相顶掉
+        // 界面先建过预览口就沿用，否则两条口各攥一块 Surface，画面互相顶
         val previewPort = previewPort ?: RemotePreviewPort(
             scope = scope,
             servicePort = servicePort,

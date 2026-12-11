@@ -87,7 +87,7 @@ val runnerModule = module {
             scope = get(named<AppCoroutineScope>()),
             servicePort = get(),
             textInputSink = { get<AccessibilityTextInputSink>() },
-            // 进程级这一套跟着「当前屏」，与 0 号屏自己那套分键登记，别互相覆盖
+            // 进程级这套跟着「当前屏」，用哨兵键与 0 号屏那套分开登记
             busyKey = RunBusyRegistry.PROCESS_LEVEL_BUSY_KEY,
         )
     }

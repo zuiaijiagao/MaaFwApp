@@ -44,11 +44,10 @@ class MultiRunCoordinator(
     private val watchers = ConcurrentHashMap<Int, Job>()
 
     /**
-     * 只给界面贴面用的预览口
+     * 只给界面贴面用的轻量预览口
      *
-     * 网格页一打开就要给每块屏一块面，但那时候还没开跑：若一律走 [session]，
-     * 五套运行件（RunnerPort / 遥测 / 通知中心 / 帧率 / 看门狗钩子）会在看一眼网格时全建出来。
-     * 这里只造预览本身；真正开跑时 [session] 会**沿用**同一个预览口，不会出现两条口抢一块面
+     * 网格页一打开就要每块屏一块面，那时还没开跑；走 [session] 会把五套运行件全建出来。
+     * 真正开跑时 [session] 沿用同一个预览口，不会两条口抢一块面。
      */
     private val previews = ConcurrentHashMap<Int, PreviewPort>()
 
@@ -67,7 +66,7 @@ class MultiRunCoordinator(
     /** 取某块屏的运行件；第一次取会组装它那套 RunnerPort / 预览 / 日志 / 通知 */
     fun session(slot: Int): SlotRunSession {
         sessions[slot]?.let { return it }
-        // 预览口先于运行件建过（网格页贴过面）就沿用同一个：两套口各自攥一块面会互相顶掉
+        // 网格页先建过预览口就沿用，两条口各攥一块面会互相顶掉
         val created = SlotRunSessionFactory.create(slot, previews[slot])
         previews.putIfAbsent(slot, created.previewPort)
         return sessions.putIfAbsent(slot, created) ?: created
@@ -84,7 +83,7 @@ class MultiRunCoordinator(
     /**
      * 勾选或取消一块屏
      *
-     * @return 勾选后的顺序；界面用它渲染分段条与「开始」按钮的计数
+     * @return 勾选后的顺序，界面用它渲染分段条与「开始」计数
      */
     fun toggleSelection(slot: Int): List<Int> {
         val next = _selection.value.toMutableList()
@@ -98,10 +97,9 @@ class MultiRunCoordinator(
     }
 
     /**
-     * 没勾任何屏时只跑当前这块，与「点开始任务」的原意一致
+     * 没勾任何屏时只跑当前这块
      *
-     * [onOutcome] 拿到每一块的结果：批量里没有逐块确认的环节，被前置检查挡下、
-     * 或要弹确认的那几块得让界面说一句话，否则用户点了「开始」什么也看不到
+     * [onOutcome] 回每块的结果：批量没有逐块确认，被前置检查挡下或要弹确认的得让界面说一句
      */
     fun startSelection(
         slots: List<Int> = _selection.value.ifEmpty { listOf(ActiveSlotProvider.current) },
@@ -188,7 +186,7 @@ class MultiRunCoordinator(
             startFromInstanceId = startFromInstanceId,
         )
         if (result is RunLaunchResult.NeedsConfirmation) {
-            // 不是失败，是等人点确认：回头真起来了会再走到下面那一步
+            // 不是失败，在等用户确认；真起来了会再走下面那一步
             _phases.update { it + (slot to SlotRunPhase.Idle) }
             Timber.i("virtual screen %d awaits confirmation", slot)
             return result
@@ -204,10 +202,9 @@ class MultiRunCoordinator(
     }
 
     /**
-     * 任务页那颗「开始任务」：只拉**当前这一块**屏，走与批量同一条通道
+     * 任务页的「开始任务」：只拉当前这块屏，走与批量同一条通道
      *
-     * 结果原样回给调用方翻成 UI 消息（要确认的、被前置检查挡下的都在其中）；
-     * 与批量一样，只影响自己这一路
+     * 结果原样回给调用方翻成提示，只影响自己这一路。
      */
     suspend fun startSlot(
         slot: Int,
@@ -224,8 +221,7 @@ class MultiRunCoordinator(
     /**
      * 定时单屏用：参数与上游 `RunLauncher.launch` 一一对应
      *
-     * 单屏定时不走进程级那份运行件：那份绑的是 0 号（或门面＝当前屏），
-     * 规则指定了别的屏时会把任务跑到错的实例上，日志也落在错的记录器里
+     * 不走进程级运行件（那份绑 0 号/当前屏），规则指到别的屏会跑错实例、日志也落错地方。
      */
     suspend fun launchOnSlot(
         slot: Int,
@@ -261,11 +257,10 @@ class MultiRunCoordinator(
     }
 
     /**
-     * 手动「停止」：只停这一路的任务
+     * 手动「停止」：只停这一路的任务，屏和游戏都留着
      *
-     * 屏与游戏都留着——用户停任务往往是为了自己上手操作，或者过会儿再跑一遍。
-     * 下次开始会原地接管这个已经在跑的游戏（不 force-stop），不用重走冷启动。
-     * 收掉这一路只发生在「跑完」与「关闭目标应用」，见 [stopSlot]
+     * 用户多是停下来手动操作或稍后再跑，下次开始原地接管这个游戏，不重走冷启动。
+     * 收掉这一路只发生在跑完与「关闭目标应用」，见 [stopSlot]。
      */
     fun stopTasksOnly(slot: Int) {
         watchers.remove(slot)?.cancel()
@@ -281,17 +276,17 @@ class MultiRunCoordinator(
         }
     }
 
-    /** 收掉这一路：停任务 + 解绑收进程，虚拟屏随进程一起没 */
+    /** 收掉这一路：停任务 + 解绑收进程，屏随进程一起消失 */
     fun stopSlot(slot: Int) {
         watchers.remove(slot)?.cancel()
         scope.launch { stopSlotSuspend(slot) }
     }
 
     /**
-     * 收掉这一路并**等它收完**
+     * 收掉这一路并等它收完
      *
-     * 调用方紧接着要动配置/编号（删屏、关多开、切前台模式）时必须用这一条：
-     * 「先解绑、任务还在跑」的顺序会把正在跑的任务连人带屏抽走，日志也是一截
+     * 调用方接着要动配置/编号（删屏、关多开、切前台）时必须用它：
+     * 先解绑再停会把正在跑的任务连人带屏抽走。
      */
     suspend fun stopSlotSuspend(slot: Int) {
         watchers.remove(slot)?.cancel()
@@ -301,11 +296,11 @@ class MultiRunCoordinator(
                 .onFailure { Timber.w(it, "stop virtual screen %d failed", slot) }
         }
         RemoteServiceManager.releaseSlot(slot)
-        // session 不丢：与跑完自动收尾同一套处理——停完用户还要看这一路的日志、网格上还贴着它那张面
+        // session 留着不丢：与跑完收尾同一套处理，用户还要看日志、网格上还贴着它的面
         _phases.update { it + (slot to SlotRunPhase.Idle) }
     }
 
-    /** 停止本次多开拉起的全部任务；屏与游戏照旧留着，与逐块点「停止」同一套语义 */
+    /** 停掉本次多开的所有任务；屏和游戏留着，与逐块「停止」同义 */
     fun stopAll() {
         startJob?.cancel()
         startJob = null
@@ -317,7 +312,7 @@ class MultiRunCoordinator(
     /** 已经组装过的那块屏；没有就返回 null，不顺手新建 */
     fun existingSession(slot: Int): SlotRunSession? = sessions[slot]
 
-    /** 网格页要的现成预览口：已开跑就用它那一块，没开跑只造预览（不建整套运行件） */
+    /** 网格页用的预览口：已开跑用它那块面，没开跑只造预览 */
     fun previewPortOf(slot: Int): PreviewPort =
         sessions[slot]?.previewPort ?: previews.computeIfAbsent(slot) { SlotRunSessionFactory.createPreviewPort(it) }
 

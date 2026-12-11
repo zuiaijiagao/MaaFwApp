@@ -114,9 +114,9 @@ data class SessionUiState(
         get() = privilegedService == PrivilegedServiceState.Connected
 
     /**
-     * 首页那一行服务状态：连接态、项目加载、运行态三路归约成一句
+     * 首页那行服务状态：连接态、项目加载、运行态三路归约成一句
      *
-     * 判定顺序即优先级，不可换：连不上特权进程时，项目加载与运行态的信息都没有意义
+     * 顺序即优先级，不能换：连不上特权进程时其余信息都没意义。
      */
     val serviceStatus: ServiceStatus
         get() = when {
@@ -329,7 +329,7 @@ sealed interface SessionIntent {
     /**
      * 开启前台模式的控制层
      *
-     * 先过一道校验（特权后端 + 主屏比例），过了发 [SessionEffect.ShowOverlay]
+     * 先校验（特权后端 + 主屏比例），过了发 [SessionEffect.ShowOverlay]。
      */
     data object ShowOverlay : SessionIntent
 
@@ -348,9 +348,9 @@ sealed interface SessionIntent {
     data object ReloadProject : SessionIntent
 
     /**
-     * Activity 重建后发现语言变了，要按新语言重载 PI；与手点的 [ReloadProject] 分开
+     * Activity 重建后发现语言变了，按新语言重载 PI；与手点的 [ReloadProject] 分开
      *
-     * 运行中系统语言被改、或 13+ 在系统设置改应用语言也会到这：那时只记一笔、不弹锁定提示，一轮结束再重载
+     * 运行中系统语言被改也走这：只记一笔、不弹锁定提示，一轮结束再重载。
      */
     data object LocaleChanged : SessionIntent
 
@@ -380,8 +380,7 @@ sealed interface SessionIntent {
     data class AttachPreviewSurface(val surface: Surface) : SessionIntent
 
     /**
-     * [surface] 是这次要解绑的那一块；非空时 VM 只在「手上这块就是它」时才真解绑，
-     * 否则（网格格子已经接了过去、或已经换了屏）这次解绑直接作废
+     * [surface] 是这次要解绑的面；非空时只在「手上这块就是它」才真解绑，否则作废
      */
     data class DetachPreviewSurface(val surface: Surface? = null) : SessionIntent
 
@@ -427,9 +426,9 @@ sealed interface SessionEffect {
     data class ShowDiagnostics(val diagnostics: List<Diagnostic>) : SessionEffect
 
     /**
-     * 开跑前要用户点头；同意就带着 [acknowledged] 重发 [SessionIntent.Start]
+     * 开跑前要用户点头，同意后带 [acknowledged] 重发 [SessionIntent.Start]
      *
-     * [acknowledged] 已含本次这项：几项都要问时逐个弹，前面点过的跟着累积，VM 不必记
+     * [acknowledged] 累积已点过的项：几项都要问就逐个弹，VM 不必记。
      */
     data class ConfirmStart(
         val prompt: UiText,
