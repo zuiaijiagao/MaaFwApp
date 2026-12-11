@@ -262,6 +262,12 @@ private val ScreenDotTouchSize = 32.dp
 private val ScreenDotSize = 9.dp
 private val ScreenDotIdleSize = 6.dp
 
+/** 屏点竖排的落点：右侧留黑边，顶部让开关闭按钮（48dp 的按钮 + 上下各 8dp 外边距） */
+private val ScreenDotsTopInset = 64.dp
+
+/** 与关闭按钮同一竖线：按钮右外边距 8dp + 按钮宽 48dp 的一半 - 屏点触控区一半 */
+private val ScreenDotsEndInset = 16.dp
+
 /**
  * 全屏宿主；与内嵌卡片共用同一份 movableContent
  *
@@ -357,13 +363,15 @@ internal fun FullscreenPreview(
                     },
             )
         }
+        // 屏点竖排在右侧留黑边里、跟关闭按钮同一条竖线：压在游戏画面上会误触，
+        // 玩家点「包裹」「布置」那一片时经常被这几颗点吃掉
         if (onSelectScreen != null && screens.size > 1) {
-            Row(
+            Column(
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = MaaDesignTokens.Spacing.sm),
-                horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xxs),
-                verticalAlignment = Alignment.CenterVertically,
+                    .align(Alignment.TopEnd)
+                    .padding(top = ScreenDotsTopInset, end = ScreenDotsEndInset),
+                verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xxs),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 screens.forEach { slot ->
                     Box(
