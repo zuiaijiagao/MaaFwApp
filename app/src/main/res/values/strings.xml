@@ -21,7 +21,7 @@
     <string name="tasks_start_count">开始任务（%1$d）</string>
     <string name="tasks_screen_single_column">单列显示</string>
     <string name="tasks_screen_two_columns">双列显示</string>
-    <string name="tasks_run_instances">运行实例</string>
+    <string name="tasks_run_instances">虚拟屏</string>
     <string name="tasks_project_load_failed">项目加载失败，请查看首页诊断</string>
     <string name="tasks_reload">重新加载</string>
     <string name="tasks_empty_config_title">暂无配置</string>
@@ -549,7 +549,7 @@
     <!-- 资源切换与运行选项 -->
     <string name="resource_switch_title">资源</string>
     <string name="runner_quick_options">快捷选项</string>
-    <string name="quick_group_instances">运行实例</string>
+    <string name="quick_group_instances">虚拟屏</string>
     <string name="quick_actions_title">快捷操作</string>
     <string name="quick_settings_title">自动设置</string>
     <string name="quick_action_screen_saver">熄屏挂机</string>

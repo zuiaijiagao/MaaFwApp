@@ -9,6 +9,7 @@ import com.aliothmoon.maafw.BuildConfig
 import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.SystemApkInstaller
 import com.aliothmoon.maafw.config.MultiSlotUserConfigurationStore
+import com.aliothmoon.maafw.config.SlotConfigurationIds
 import com.aliothmoon.maafw.config.SlotListStore
 import com.aliothmoon.maafw.config.UserConfigurationSerializer
 import com.aliothmoon.maafw.config.UserConfigurationStore
@@ -65,6 +66,8 @@ val coreModule = module {
     single { MultiSlotUserConfigurationStore(androidContext(), get()) }
     single<UserConfigurationStore> { get<MultiSlotUserConfigurationStore>() }
     single { SlotListStore(androidContext()) }
+    // 定时页要横着看所有屏判断「绑定的配置还在不在」，这里单独收一份
+    single { SlotConfigurationIds(get(), get()) }
 
     single { AppSettingsManager(androidContext()) }
     // 设置搜索的定位请求要跨过 tab 切换与子页面推入，挂在哪个页面的 VM 上都活不到那一头

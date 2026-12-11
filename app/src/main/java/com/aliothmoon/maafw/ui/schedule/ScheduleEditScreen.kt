@@ -140,6 +140,8 @@ fun ScheduleEditScreen(
         mutableStateOf<Map<Int, List<Pair<String, String>>>>(emptyMap())
     }
     var expandedScreen by remember { mutableStateOf<Int?>(null) }
+    /** 逐屏配置还没读出来时界面先用当前屏那份兜底，读出来就不再用兜底 */
+    var screenConfigsLoaded by remember { mutableStateOf(false) }
     LaunchedEffect(slots) {
         screenConfigs = slots.associateWith { slot ->
             withContext(Dispatchers.IO) {
@@ -148,6 +150,7 @@ fun ScheduleEditScreen(
                 }.getOrDefault(emptyList())
             }
         }
+        screenConfigsLoaded = true
     }
 
     Scaffold(
@@ -297,10 +300,19 @@ fun ScheduleEditScreen(
                 }
             }
 
+            // 单屏规则要列**这块屏自己**的配置：配置跟屏走，在别的屏上打开这条规则时
+            // 拿当前屏那份列表，会把仍然存在的绑定读成「已删除」，一选还把规则挪了配置
+            val singleTargetSlot = pickedScreens.firstOrNull() ?: draft.targetSlot
+            val singleScreenConfigs = if (screenConfigsLoaded) {
+                screenConfigs[singleTargetSlot].orEmpty()
+            } else {
+                state.configurations.map { it.id to it.name }
+            }
+
             // 多屏时这份单选的运行配置只对一块屏有意义，配置改到「执行虚拟屏」下面逐屏选；
             // 单屏（含旧规则）仍是原来这一行，内容一字未改
             if (pickedScreens.size <= 1) ScheduleSection(stringResource(R.string.schedule_edit_configuration)) {
-                if (state.configurations.isEmpty()) {
+                if (singleScreenConfigs.isEmpty()) {
                     Text(
                         text = stringResource(R.string.schedule_edit_configuration_none),
                         style = MaterialTheme.typography.bodySmall,
@@ -308,14 +320,14 @@ fun ScheduleEditScreen(
                     )
                 } else {
                     MaaSingleChoiceFlow<String?>(
-                        options = state.configurations.map { it.id to it.name },
+                        options = singleScreenConfigs,
                         selected = draft.runConfigurationId
-                            .takeIf { id -> state.configurations.any { it.id == id } },
+                            .takeIf { id -> singleScreenConfigs.any { it.first == id } },
                         onSelect = { id -> draft = draft.copy(runConfigurationId = id.orEmpty()) },
                     )
                     // 绑定的那份被删掉时落在这里：选中项为空，保存被 CONFIGURATION 挡住
                     if (ScheduleFieldError.CONFIGURATION in errors ||
-                        state.configurations.none { it.id == draft.runConfigurationId }
+                        singleScreenConfigs.none { it.first == draft.runConfigurationId }
                     ) {
                         Text(
                             text = stringResource(R.string.schedule_edit_configuration_required),
