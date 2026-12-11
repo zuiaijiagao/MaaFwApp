@@ -19,10 +19,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
@@ -70,6 +72,7 @@ import com.aliothmoon.maafw.ui.components.MaaPreviewSurface
 import com.aliothmoon.maafw.ui.components.MaaTouchOverlay
 import com.aliothmoon.maafw.ui.components.maaClickable
 import com.aliothmoon.maafw.ui.pip.LocalIsInPip
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
@@ -246,10 +249,18 @@ private fun WatchdogStatusBadge(status: PreviewBadgeStatus, modifier: Modifier =
 }
 
 /** 左黑带上那条隐形手势区宽度；虚拟屏画面居中，黑边通常比这更宽 */
-private val SwipeBandWidth = 40.dp
+private val SwipeBandWidth = 56.dp
+
+/** 手势区离屏幕最左缘留这么多：最外沿是系统返回手势区，横滑会被系统先截走 */
+private val SwipeEdgeInset = 20.dp
 
 /** 滑过这么多才算翻页，防手滑 */
 private val SwipeThreshold = 48.dp
+
+/** 全屏底部屏点的点按范围与直径 */
+private val ScreenDotTouchSize = 32.dp
+private val ScreenDotSize = 9.dp
+private val ScreenDotIdleSize = 6.dp
 
 /**
  * 全屏宿主；与内嵌卡片共用同一份 movableContent
@@ -263,9 +274,13 @@ internal fun FullscreenPreview(
     onExit: () -> Unit,
     onTouch: (x: Int, y: Int, action: PreviewTouchAction, contact: Int) -> Unit,
     content: @Composable () -> Unit,
-    /** 左黑带上滑/下滑切屏；多开关着时给 null，这一条从不出现 */
+    /** 左带上横滑/竖滑切屏；多开关着时给 null，这一条从不出现 */
     onSwipeNext: (() -> Unit)? = null,
     onSwipePrev: (() -> Unit)? = null,
+    /** 底部那排屏点：点一下就切过去，手势不灵时也有确定入口 */
+    screens: List<Int> = emptyList(),
+    activeSlot: Int = 0,
+    onSelectScreen: ((Int) -> Unit)? = null,
 ) {
     val activity = LocalContext.current.findActivity()
 
@@ -308,27 +323,66 @@ internal fun FullscreenPreview(
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
+                    .offset(x = SwipeEdgeInset)
                     .fillMaxHeight()
                     .width(SwipeBandWidth)
                     .pointerInput(Unit) {
                         val threshold = SwipeThreshold.toPx()
-                        var total = 0f
-                        detectVerticalDragGestures(
-                            onDragStart = { total = 0f },
+                        var dx = 0f
+                        var dy = 0f
+                        detectDragGestures(
+                            onDragStart = {
+                                dx = 0f
+                                dy = 0f
+                            },
                             onDragEnd = {
+                                // 横滑优先：横屏下切屏本来就该是左右划，竖滑是老习惯，留着
                                 when {
-                                    total <= -threshold -> onSwipeNext?.invoke()
-                                    total >= threshold -> onSwipePrev?.invoke()
+                                    abs(dx) >= abs(dy) && dx <= -threshold -> onSwipeNext?.invoke()
+                                    abs(dx) >= abs(dy) && dx >= threshold -> onSwipePrev?.invoke()
+                                    dx < abs(dy) && dy <= -threshold -> onSwipeNext?.invoke()
+                                    dx < abs(dy) && dy >= threshold -> onSwipePrev?.invoke()
                                 }
                             },
-                            onDragCancel = { total = 0f },
-                            onVerticalDrag = { change, amount ->
-                                total += amount
+                            onDragCancel = {
+                                dx = 0f
+                                dy = 0f
+                            },
+                            onDrag = { change, amount ->
+                                dx += amount.x
+                                dy += amount.y
                                 change.consume()
                             },
                         )
                     },
             )
+        }
+        if (onSelectScreen != null && screens.size > 1) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = MaaDesignTokens.Spacing.sm),
+                horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.xxs),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                screens.forEach { slot ->
+                    Box(
+                        modifier = Modifier
+                            .size(ScreenDotTouchSize)
+                            .clip(CircleShape)
+                            .clickable { onSelectScreen(slot) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        val active = slot == activeSlot
+                        Box(
+                            modifier = Modifier
+                                .size(if (active) ScreenDotSize else ScreenDotIdleSize)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = if (active) 0.9f else 0.35f)),
+                        )
+                    }
+                }
+            }
         }
         IconButton(
             onClick = onExit,

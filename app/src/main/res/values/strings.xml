@@ -1113,6 +1113,8 @@
     <string name="settings_multi_instance_busy">任务正在运行，先停止再开启多开</string>
     <string name="settings_multi_instance_needs_background">前台模式不支持多开，已收掉虚拟屏并关闭多开</string>
     <string name="notification_screen_idle">虚拟屏就绪，等待开始任务</string>
+    <!-- 多开时常驻通知只有一条，正文前缀写明是哪块屏 -->
+    <string name="notification_run_status_with_screen">虚拟屏%1$d · %2$s</string>
     <string name="settings_multi_instance_title">多开（测试）</string>
     <string name="settings_multi_instance_toggle">启用多开</string>
     <string name="settings_multi_instance_screen">虚拟屏%1$s</string>

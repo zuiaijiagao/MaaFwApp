@@ -102,9 +102,14 @@ class RunForegroundService : Service() {
      *
      * 每块屏的日志记录器是各建的一份，服务原先读进程级那份（0 号）：五号屏在跑，
      * 通知里写的却是 0 号屏的进度句，两块屏的任务名对不上
+     *
+     * 同时把屏号带出来：常驻通知只有一条（一个前台服务只能挂一条），多开时正文里
+     * 不写明是哪块屏，一眼看不出它说的是几号
      */
+    private data class BusyStatus(val slot: Int?, val text: String?)
+
     @OptIn(ExperimentalCoroutinesApi::class)
-    private val effectiveStatus: kotlinx.coroutines.flow.Flow<String?> =
+    private val effectiveStatus: kotlinx.coroutines.flow.Flow<BusyStatus> =
         combine(runnerPort.state, RunBusyRegistry.allStates, appSettings.multiInstanceEnabled) { own, others, multi ->
             val slot = if (own.phase.isBusy) {
                 // 门面在跑＝单开那条进程级通道；多开时门面恒空闲，正常走下面那支
@@ -117,14 +122,18 @@ class RunForegroundService : Service() {
             }
             // 多开关着才有按屏的记录器；关掉之后 session 还留着（下次复用），
             // 但它的记录器是上一次那轮的，读它通知正文会停在旧任务上
-            if (multi) RunJournalRegistry.forSlot(slot) ?: recorder else recorder
-        }.distinctUntilChanged().flatMapLatest { it.liveUpdateStatus }
+            val source = if (multi) RunJournalRegistry.forSlot(slot) ?: recorder else recorder
+            // 多开关着才值得写屏号：单开时「虚拟屏一」对用户是没用的前缀
+            (slot.takeIf { multi } to source)
+        }.distinctUntilChanged().flatMapLatest { (slot, source) ->
+            source.liveUpdateStatus.map { BusyStatus(slot, it) }
+        }
 
     /** 通知刷新节流的上次落点；MaaFramework 的进度回调能一秒来好几条 */
     private var lastUpdateAt = 0L
 
     /** 上一次真发出去的正文；与阶段一起用来挡掉「什么都没变的重发」 */
-    private var lastNotifiedStatus: String? = null
+    private var lastNotifiedStatus: BusyStatus? = null
 
     private var focusChannelReady = false
     private var focusNotificationSeq = 0
@@ -239,7 +248,7 @@ class RunForegroundService : Service() {
                 lastPostedPhase = null
                 if (!idlePosted) {
                     idlePosted = true
-                    notify(buildNotification(state, status ?: getString(R.string.notification_screen_idle)))
+                    notify(buildNotification(state, status.text ?: getString(R.string.notification_screen_idle), status.slot))
                 }
                 return@collectLatest
             }
@@ -258,7 +267,7 @@ class RunForegroundService : Service() {
             lastUpdateAt = SystemClock.elapsedRealtime()
             lastPostedPhase = state.phase
             lastNotifiedStatus = status
-            notify(buildNotification(state, status))
+            notify(buildNotification(state, status.text, status.slot))
             }
             }
 
@@ -370,11 +379,18 @@ class RunForegroundService : Service() {
         }
     }
 
-    private fun buildNotification(state: RunnerState, statusText: String?): Notification {
+    /**
+     * [slot] 非空时正文带上屏号：常驻通知只有一条，多开时不写清是哪块屏就对不上号
+     */
+    private fun buildNotification(state: RunnerState, statusText: String?, slot: Int? = null): Notification {
         val snapshot = RunProgressSnapshots.from(state.phase, state.activeExecution, statusText)
         val content = RunNotificationContent(
             title = getString(snapshot.title.stringRes),
-            text = snapshot.contentText,
+            text = if (slot != null) {
+                getString(R.string.notification_run_status_with_screen, slot + 1, snapshot.contentText)
+            } else {
+                snapshot.contentText
+            },
             progressLabel = snapshot.shortCriticalText,
             taskLabel = snapshot.taskLabel,
             statusLine = snapshot.statusLine,

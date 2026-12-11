@@ -1127,6 +1127,7 @@
     <string name="settings_multi_instance_busy">A task is running. Stop it before enabling multi-instance</string>
     <string name="settings_multi_instance_needs_background">Multi-instance needs background mode; screens closed and multi-instance turned off</string>
     <string name="notification_screen_idle">Virtual screen ready, waiting for a task</string>
+    <string name="notification_run_status_with_screen">Screen %1$d · %2$s</string>
     <string name="settings_multi_instance_title">Multi-instance (beta)</string>
     <string name="settings_multi_instance_toggle">Enable multi-instance</string>
     <string name="settings_multi_instance_screen">Virtual screen %1$s</string>

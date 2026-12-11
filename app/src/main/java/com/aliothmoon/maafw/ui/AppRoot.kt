@@ -792,9 +792,12 @@ fun AppRoot(
             FullscreenPreview(
                 resolution = fullscreenResolution,
                 onExit = { previewFullscreen = false },
-                // 左黑带上滑下一块、下滑上一块，中间的未启动屏跳过
+                // 左带上横滑/竖滑切相邻一块，中间没在跑的屏跳过
                 onSwipeNext = if (state.multiInstanceEnabled) viewModel::stepScreenNext else null,
                 onSwipePrev = if (state.multiInstanceEnabled) viewModel::stepScreenPrev else null,
+                screens = if (state.multiInstanceEnabled) state.virtualScreens else emptyList(),
+                activeSlot = state.activeSlot,
+                onSelectScreen = if (state.multiInstanceEnabled) viewModel::selectScreen else null,
                 onTouch = { x, y, action, contact ->
                     viewModel.onIntent(SessionIntent.PreviewTouch(x, y, action, contact))
                 },
