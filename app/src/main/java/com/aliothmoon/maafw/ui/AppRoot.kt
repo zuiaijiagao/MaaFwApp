@@ -251,33 +251,8 @@ fun AppRoot(
     }
     LaunchedEffect(darkTheme) { onDarkThemeChanged(darkTheme) }
 
-    // 预览面的所有权在这一层：全屏宿主必须在 Scaffold 之外才能盖住底部 tab 栏，
-    // 而 movableContent 要求内嵌与全屏两处调用点同属一棵组合树
-    var previewFullscreen by rememberSaveable { mutableStateOf(false) }
     // 「全部虚拟屏」网格页；与全屏是两个互不依赖的宿主
     var gridVisible by rememberSaveable { mutableStateOf(false) }
-    var previewSurfaceReady by remember { mutableStateOf(false) }
-    val previewContent = state.previewResolution?.let { resolution ->
-        rememberMovablePreview(
-            resolution = resolution,
-            markers = { previewMarkersState.value },
-            fps = { gameFpsState.value },
-            surfaceEpoch = { previewSurfaceEpochState.value },
-            // 画中画武装不等 setFixedSize 那一轮，搬家时少 50ms 空窗
-            onSurfaceCreated = { previewSurfaceReady = true },
-            onSurfaceAvailable = {
-                viewModel.onIntent(SessionIntent.AttachPreviewSurface(it))
-            },
-            onSurfaceDestroyed = { surface ->
-                previewSurfaceReady = false
-                viewModel.onIntent(SessionIntent.DetachPreviewSurface(surface))
-            },
-        )
-    }
-    // 项目重载后分辨率可能变；此时全屏没有内容可显示，先退回来
-    LaunchedEffect(previewContent) {
-        if (previewContent == null) previewFullscreen = false
-    }
 
     MaaFwTheme(
         themeStyle = state.themeStyle,

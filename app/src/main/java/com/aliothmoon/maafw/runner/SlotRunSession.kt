@@ -3,8 +3,11 @@ package com.aliothmoon.maafw.runner
 import android.app.ActivityManager
 import android.app.KeyguardManager
 import android.content.Context
+import android.os.Build
 import com.aliothmoon.maafw.ITextInputSink
 import com.aliothmoon.maafw.config.MultiSlotUserConfigurationStore
+import com.aliothmoon.maafw.constant.AppFiles
+import com.aliothmoon.maafw.constant.AppPaths
 import com.aliothmoon.maafw.config.UserConfigurationStore
 import com.aliothmoon.maafw.config.passwordPlaintexts
 import com.aliothmoon.maafw.domain.UserConfiguration
@@ -29,6 +32,7 @@ import com.aliothmoon.maafw.settings.AppSettingsManager
 import com.aliothmoon.maafw.telemetry.TelemetryController
 import com.aliothmoon.maafw.telemetry.TelemetryHook
 import com.aliothmoon.maafw.util.LauncherApps
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -123,12 +127,19 @@ object SlotRunSessionFactory {
             nativeLibraryDir = context.applicationInfo.nativeLibraryDir,
             runMode = settings.runMode::value,
             resolutionPreset = settings.resolutionPreset::value,
+            virtualDisplayBackend = {
+                settings.virtualDisplayBackend.value.effectiveOn(Build.VERSION.SDK_INT)
+            },
             debugMode = settings.debugMode::value,
             saveOnError = settings.saveOnError::value,
             scope = scope,
             servicePort = servicePort,
+            accessPort = koin.get(),
             textInputSink = { sinkRef },
             slot = slot,
+            webViewHost = koin.get(),
+            packageName = context.packageName,
+            appUid = context.applicationInfo.uid,
         )
 
         val focusDispatcher = FocusDispatcher(
@@ -167,7 +178,11 @@ object SlotRunSessionFactory {
             journal = journal,
             scope = scope,
         )
-        val exitRecorder = ProcessExitRecorder(context, servicePort)
+        val exitRecorder = ProcessExitRecorder(
+            context,
+            servicePort,
+            crashDir = { File(AppPaths.LOG_DIR, AppFiles.CRASH_DIR) },
+        )
         val telemetry = TelemetryController(
             context = context,
             projectRepository = koin.get(),

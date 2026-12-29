@@ -47,6 +47,9 @@ val viewModelModule = module {
             gameFpsWatcher = get(),
             piInstall = get(),
             welcomeResolver = get(),
+            slotListStore = get(),
+            multiRun = get(),
+            textRenderer = get(),
             labEnabledIds = get<LabSettingsManager>().enabledIds,
         )
     }
@@ -63,6 +66,7 @@ val viewModelModule = module {
             alarms = get(),
             triggerLog = get(),
             configurationStore = get(),
+            slotConfigurationIds = get(),
             permissionGateway = get(),
             appSettings = get(),
             gestureStore = get(),
