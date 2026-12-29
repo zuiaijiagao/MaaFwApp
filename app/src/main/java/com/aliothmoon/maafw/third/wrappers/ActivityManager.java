@@ -1,14 +1,12 @@
 package com.aliothmoon.maafw.third.wrappers;
 
 import android.annotation.SuppressLint;
-import android.annotation.TargetApi;
 import android.content.IContentProvider;
 import android.content.Intent;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.IInterface;
 
-import com.aliothmoon.maafw.constant.AndroidVersions;
 import com.aliothmoon.maafw.third.Ln;
 
 import java.lang.reflect.Field;
@@ -62,12 +60,10 @@ public final class ActivityManager {
         return removeContentProviderExternalMethod;
     }
 
-    @TargetApi(AndroidVersions.API_29_ANDROID_10)
     public IContentProvider getContentProviderExternal(String name, IBinder token) {
         return getContentProviderExternal(name, 0, token, null);
     }
 
-    @TargetApi(AndroidVersions.API_29_ANDROID_10)
     public IContentProvider getContentProviderExternal(String name, int userId, IBinder token, String tag) {
         try {
             Method method = getGetContentProviderExternalMethod();
@@ -145,8 +141,9 @@ public final class ActivityManager {
                     /* bOptions */ options,
                     /* userId */ /* UserHandle.USER_CURRENT */ -2);
         } catch (Throwable e) {
-            Ln.e("Could not invoke method", e);
-            return 0;
+            Ln.e("Could not invoke startActivityAsUser", e);
+            // 返回 -1 避免把调用异常当成 START_SUCCESS 吞掉
+            return -1;
         }
     }
 

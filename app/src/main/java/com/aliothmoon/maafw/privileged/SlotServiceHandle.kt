@@ -81,7 +81,7 @@ class SlotServiceHandle(
         released?.release()
     }
 
-    override fun bind() = connection().bind()
+    override fun bind(force: Boolean) = connection().bind(force)
 
     override fun unbind() {
         current.value?.unbind()

@@ -7,6 +7,7 @@ import com.aliothmoon.maafw.third.Ln
 import com.aliothmoon.maafw.third.wrappers.DisplayManager
 import com.aliothmoon.maafw.third.wrappers.PowerManager
 import com.aliothmoon.maafw.third.wrappers.SurfaceControl
+import io.mockk.clearStaticMockk
 import io.mockk.every
 import io.mockk.just
 import io.mockk.mockk
@@ -15,11 +16,13 @@ import io.mockk.runs
 import io.mockk.unmockkStatic
 import io.mockk.verify
 import org.junit.After
+import org.junit.AfterClass
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.BeforeClass
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
@@ -32,16 +35,20 @@ class PowerControllerTest {
     private val defaultDisplayManager = PowerController.displayManager
     private val defaultPowerManager = PowerController.powerManager
     private val defaultSystemAwake = PowerController.systemAwake
+    private val defaultSleepMs = PowerController.sleepMs
+    private val defaultSdkInt = PowerController.sdkInt
 
     @Volatile
     private var awake = true
 
     @Before
     fun setUp() {
-        mockkStatic(SurfaceControl::class, Ln::class, SystemClock::class)
+        clearStaticMockk(SurfaceControl::class, Ln::class, SystemClock::class)
         PowerController.displayManager = { displayManager }
         PowerController.powerManager = { powerManager }
         PowerController.systemAwake = { awake }
+        PowerController.sleepMs = defaultSleepMs
+        PowerController.sdkInt = defaultSdkInt
         every { SurfaceControl.getBuiltInDisplay() } returns display
         every { SurfaceControl.setDisplayPowerMode(any(), any()) } returns true
         every { Ln.i(any()) } just runs
@@ -58,7 +65,18 @@ class PowerControllerTest {
         PowerController.displayManager = defaultDisplayManager
         PowerController.powerManager = defaultPowerManager
         PowerController.systemAwake = defaultSystemAwake
-        unmockkStatic(SurfaceControl::class, Ln::class, SystemClock::class)
+        PowerController.sleepMs = defaultSleepMs
+        PowerController.sdkInt = defaultSdkInt
+    }
+
+    companion object {
+        @JvmStatic
+        @BeforeClass
+        fun mockStatics() = mockkStatic(SurfaceControl::class, Ln::class, SystemClock::class)
+
+        @JvmStatic
+        @AfterClass
+        fun unmockStatics() = unmockkStatic(SurfaceControl::class, Ln::class, SystemClock::class)
     }
 
     /** 关屏失败也留恢复标记，多屏可能只关掉了一部分 */
@@ -105,7 +123,7 @@ class PowerControllerTest {
             assertTrue(PowerController.ensureDisplayAwake(8, AndroidVersions.API_34_ANDROID_14))
         }
         verify(exactly = 0) { powerManager.isScreenOnOrNull(any()) }
-        verify(exactly = 0) { powerManager.wakeUp(any()) }
+        verify(exactly = 0) { powerManager.wakeUp(any<Int>()) }
     }
 
     @Test
@@ -116,7 +134,7 @@ class PowerControllerTest {
 
         every { powerManager.isScreenOnOrNull(8) } returns null
         assertTrue(PowerController.ensureDisplayAwake(8, AndroidVersions.API_34_ANDROID_14))
-        verify(exactly = 0) { powerManager.wakeUp(any()) }
+        verify(exactly = 0) { powerManager.wakeUp(any<Int>()) }
     }
 
     @Test
@@ -126,7 +144,7 @@ class PowerControllerTest {
 
         assertTrue(PowerController.ensureDisplayAwake(8, AndroidVersions.API_33_ANDROID_13))
         verify(exactly = 0) { powerManager.isScreenOnOrNull(any()) }
-        verify(exactly = 0) { powerManager.wakeUp(any()) }
+        verify(exactly = 0) { powerManager.wakeUp(any<Int>()) }
     }
 
     @Test
@@ -140,7 +158,7 @@ class PowerControllerTest {
         )) {
             assertFalse("sdk=$sdk should report asleep", PowerController.ensureDisplayAwake(8, sdk))
         }
-        verify(exactly = 0) { powerManager.wakeUp(any()) }
+        verify(exactly = 0) { powerManager.wakeUp(any<Int>()) }
     }
 
     @Test
@@ -209,5 +227,141 @@ class PowerControllerTest {
         PowerController.stopUserActivityKeepAlive()
         fourthSleep.countDown()
         assertEquals(Unit, stopped.poll(2, TimeUnit.SECONDS))
+    }
+
+    @Test
+    fun keepAlive_api36OwnGroupAsleep_wakesPeriodically() {
+        val sleepEntered = LinkedBlockingQueue<CountDownLatch>()
+        val stopped = LinkedBlockingQueue<Unit>()
+        var displayAwake = true
+        val woken = mutableListOf<Int>()
+        every { displayManager.getDisplayGroupId(8) } returns 2
+        every { powerManager.userActivity(any()) } just runs
+        every { powerManager.isScreenOnOrNull(8) } answers { displayAwake }
+        every { powerManager.wakeUp(8) } answers {
+            woken += 8
+            displayAwake = true
+            true
+        }
+        every { Ln.i(any()) } answers {
+            if (firstArg<String>().contains("userActivity keep-alive stopped")) stopped.put(Unit)
+        }
+        PowerController.sdkInt = { AndroidVersions.API_36_ANDROID_16 }
+        PowerController.sleepMs = {
+            val gate = CountDownLatch(1)
+            sleepEntered.put(gate)
+            assertTrue(gate.await(5, TimeUnit.SECONDS))
+        }
+
+        PowerController.startUserActivityKeepAlive(8)
+        repeat(3) {
+            val gate = sleepEntered.poll(2, TimeUnit.SECONDS)!!
+            if (it == 2) displayAwake = false
+            gate.countDown()
+        }
+        val afterCheck = sleepEntered.poll(2, TimeUnit.SECONDS)!!
+        assertEquals(listOf(8), woken)
+        assertTrue(displayAwake)
+        PowerController.stopUserActivityKeepAlive()
+        afterCheck.countDown()
+        assertEquals(Unit, stopped.poll(2, TimeUnit.SECONDS))
+    }
+
+    @Test
+    fun keepAlive_api35OwnGroupAsleep_logsOnceWithoutWaking() {
+        val sleepEntered = LinkedBlockingQueue<CountDownLatch>()
+        val stopped = LinkedBlockingQueue<Unit>()
+        var stateChecks = 0
+        every { displayManager.getDisplayGroupId(8) } returns 2
+        every { powerManager.userActivity(any()) } just runs
+        every { powerManager.isScreenOnOrNull(8) } answers { stateChecks++; false }
+        every { Ln.i(any()) } answers {
+            if (firstArg<String>().contains("userActivity keep-alive stopped")) stopped.put(Unit)
+        }
+        PowerController.sdkInt = { AndroidVersions.API_35_ANDROID_15 }
+        PowerController.sleepMs = {
+            val gate = CountDownLatch(1)
+            sleepEntered.put(gate)
+            assertTrue(gate.await(5, TimeUnit.SECONDS))
+        }
+
+        PowerController.startUserActivityKeepAlive(8)
+        repeat(7) {
+            val gate = sleepEntered.poll(2, TimeUnit.SECONDS)!!
+            if (it < 6) {
+                gate.countDown()
+            } else {
+                PowerController.stopUserActivityKeepAlive()
+                gate.countDown()
+            }
+        }
+        assertEquals(Unit, stopped.poll(2, TimeUnit.SECONDS))
+        verify(exactly = 0) { powerManager.wakeUp(any<Int>()) }
+        assertEquals(2, stateChecks)
+        verify(exactly = 1) { Ln.w(match { it.contains("asleep during keep-alive") }) }
+    }
+
+    @Test
+    fun keepAlive_sharedGroup0_neverChecksOrWakes() {
+        val sleepEntered = LinkedBlockingQueue<CountDownLatch>()
+        val stopped = LinkedBlockingQueue<Unit>()
+        every { displayManager.getDisplayGroupId(8) } returns 0
+        every { powerManager.userActivity(any()) } just runs
+        every { Ln.i(any()) } answers {
+            if (firstArg<String>().contains("userActivity keep-alive stopped")) stopped.put(Unit)
+        }
+        PowerController.sdkInt = { AndroidVersions.API_36_ANDROID_16 }
+        PowerController.sleepMs = {
+            val gate = CountDownLatch(1)
+            sleepEntered.put(gate)
+            assertTrue(gate.await(5, TimeUnit.SECONDS))
+        }
+
+        PowerController.startUserActivityKeepAlive(8)
+        repeat(4) {
+            val gate = sleepEntered.poll(2, TimeUnit.SECONDS)!!
+            if (it < 3) {
+                gate.countDown()
+            } else {
+                PowerController.stopUserActivityKeepAlive()
+                gate.countDown()
+            }
+        }
+        assertEquals(Unit, stopped.poll(2, TimeUnit.SECONDS))
+        verify(exactly = 0) { powerManager.isScreenOnOrNull(any()) }
+        verify(exactly = 0) { powerManager.wakeUp(any<Int>()) }
+    }
+
+    @Test
+    fun keepAlive_api36WakeFailure_doesNotSpamRetryUntilRecovered() {
+        val sleepEntered = LinkedBlockingQueue<CountDownLatch>()
+        val stopped = LinkedBlockingQueue<Unit>()
+        every { displayManager.getDisplayGroupId(8) } returns 2
+        every { powerManager.userActivity(any()) } just runs
+        every { powerManager.isScreenOnOrNull(8) } returns false
+        every { powerManager.wakeUp(8) } returns false
+        every { Ln.i(any()) } answers {
+            if (firstArg<String>().contains("userActivity keep-alive stopped")) stopped.put(Unit)
+        }
+        PowerController.sdkInt = { AndroidVersions.API_36_ANDROID_16 }
+        PowerController.sleepMs = {
+            val gate = CountDownLatch(1)
+            sleepEntered.put(gate)
+            assertTrue(gate.await(5, TimeUnit.SECONDS))
+        }
+
+        PowerController.startUserActivityKeepAlive(8)
+        repeat(7) {
+            val gate = sleepEntered.poll(2, TimeUnit.SECONDS)!!
+            if (it < 6) {
+                gate.countDown()
+            } else {
+                PowerController.stopUserActivityKeepAlive()
+                gate.countDown()
+            }
+        }
+        assertEquals(Unit, stopped.poll(2, TimeUnit.SECONDS))
+        verify(exactly = 1) { powerManager.wakeUp(8) }
+        verify(exactly = 1) { Ln.w(match { it.contains("wake failed") }) }
     }
 }

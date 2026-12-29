@@ -71,6 +71,7 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import io.mockk.Runs
+import io.mockk.clearMocks
 import io.mockk.every
 import io.mockk.just
 import io.mockk.mockk
@@ -86,6 +87,7 @@ import java.io.FileNotFoundException
 import java.io.InputStream
 import kotlin.io.path.createTempDirectory
 import org.junit.After
+import org.junit.AfterClass
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -97,6 +99,7 @@ import com.aliothmoon.maafw.i18n.LocalizedTextRenderer
 import com.aliothmoon.maafw.privileged.PRIMARY_SLOT
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
+import org.junit.BeforeClass
 import org.junit.Test
 
 /** 不带任何条目的 PI 包；解包走完整条路径但一个文件都不落 */
@@ -139,15 +142,13 @@ class SessionViewModelTest {
 
     @Before
     fun setUp() {
-        mockkObject(MaaDispatchers)
+        clearMocks(MaaDispatchers, AppPaths, AppLocales)
         every { MaaDispatchers.Default } returns mainDispatcher
         every { MaaDispatchers.IO } returns mainDispatcher
         // VM init 就会去解包，落点必须先指走：AppPaths 在单测里没 init 过，直读 lateinit 会抛
-        mockkObject(AppPaths)
         every { AppPaths.ROOT } returns createTempDirectory("pi-install").toFile()
         every { AppPaths.LOG_DIR } returns createTempDirectory("run-log").toFile()
         // SetLanguage 直落 AppLocales，桩掉免得单测碰 AppCompatDelegate
-        mockkObject(AppLocales)
         every { AppLocales.apply(any()) } just Runs
         Dispatchers.setMain(mainDispatcher)
     }
@@ -155,9 +156,6 @@ class SessionViewModelTest {
     @After
     fun tearDown() {
         Dispatchers.resetMain()
-        unmockkObject(MaaDispatchers)
-        unmockkObject(AppPaths)
-        unmockkObject(AppLocales)
     }
 
     private fun readyStore(
@@ -1027,9 +1025,9 @@ class SessionViewModelTest {
         assertTrue(SessionEffect.ShowRunLog(TaskSurface.InApp) in effects)
     }
 
-    /** 关目标应用：空闲时先强停再关屏；运行中只发确认，点了头才动 */
+    /** 关目标应用：空闲时先关屏再强停；运行中只发确认，点了头才动 */
     @Test
-    fun `close target app stops the app before the display and asks first while running`() = runTest(mainDispatcher) {
+    fun `close target app stops the display before the app and asks first while running`() = runTest(mainDispatcher) {
         val calls = mutableListOf<String>()
         val service = object : FakePrivilegedService() {
             override fun stopTargetApp(): Boolean = true.also { calls += "stopTargetApp" }
@@ -1048,7 +1046,7 @@ class SessionViewModelTest {
 
         vm.onIntent(SessionIntent.CloseTargetApp)
         advanceUntilIdle()
-        assertEquals(listOf("stopTargetApp", "stopVirtualDisplay"), calls)
+        assertEquals(listOf("stopVirtualDisplay", "stopTargetApp"), calls)
 
         calls.clear()
         vm.onIntent(SessionIntent.Start())
@@ -1060,7 +1058,7 @@ class SessionViewModelTest {
 
         vm.onIntent(SessionIntent.CloseTargetAppConfirmed)
         advanceUntilIdle()
-        assertEquals(listOf("stopTargetApp", "stopVirtualDisplay"), calls)
+        assertEquals(listOf("stopVirtualDisplay", "stopTargetApp"), calls)
     }
 
     /** 运行中系统语言被改：不弹锁定提示、当场不重载，这一轮结束再按新语言重载 */
@@ -1153,4 +1151,14 @@ class SessionViewModelTest {
             advanceUntilIdle()
             assertEquals(listOf("云端预设"), store.current.configurations.map { it.name })
         }
+
+    companion object {
+        @JvmStatic
+        @BeforeClass
+        fun mockObjects() = mockkObject(MaaDispatchers, AppPaths, AppLocales)
+
+        @JvmStatic
+        @AfterClass
+        fun unmockObjects() = unmockkObject(MaaDispatchers, AppPaths, AppLocales)
+    }
 }

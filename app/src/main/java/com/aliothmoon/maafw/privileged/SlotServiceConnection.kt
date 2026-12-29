@@ -2,6 +2,7 @@ package com.aliothmoon.maafw.privileged
 
 import android.content.Context
 import android.os.IBinder
+import android.os.SystemClock
 import android.os.Process
 import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.RemoteService
@@ -77,6 +78,11 @@ class SlotServiceConnection(
     // 拉起进程时的身份（uid），guarded by lock
     private var boundIdentity: Int? = null
 
+    // 起来就崩的计数：同一后端连续快速死亡到上限就不再自动重连，guarded by lock
+    private var connectedAtMs = 0L
+    private var quickDeaths = 0
+    private var quickDeathBackend: RemoteBackend? = null
+
     /** 本类只服务一块屏，自己就是「当前路」 */
     override val activeSlot: StateFlow<Int> = MutableStateFlow(slot)
 
@@ -118,6 +124,7 @@ class SlotServiceConnection(
                 currentDeathRecipient = recipient
                 service = RemoteService.Stub.asInterface(binder)
                 _state.value = RemoteServiceManager.ServiceState.Connected(service)
+                connectedAtMs = SystemClock.elapsedRealtime()
                 ServiceBootLogger.event("BINDER_CONNECTED", "slot=$slot backend=$backend linkToDeath ok")
             }
             runCatching { service.heartbeat(Process.myPid()) }
@@ -170,11 +177,28 @@ class SlotServiceConnection(
             ServiceBootLogger.event("BINDER_DIED", "slot=$slot")
             Timber.w("RemoteService binder died (slot=%d)", slot)
             clearCurrentBinderLocked()
+            val diedBackend = boundBackend
             boundBackend = null
+            noteDeathLocked(diedBackend)
             ServiceBootLogger.event("STATE_DIED", "slot=$slot")
             _state.value = RemoteServiceManager.ServiceState.Died
         }
     }
+
+    /** 记录一次死亡：连着不到 [QUICK_DEATH_MS] 就死算「起来就崩」，连着计数 */
+    private fun noteDeathLocked(backend: RemoteBackend?) {
+        quickDeaths = if (SystemClock.elapsedRealtime() - connectedAtMs < QUICK_DEATH_MS) quickDeaths + 1 else 0
+        quickDeathBackend = backend
+    }
+
+    /** 谁发起的连接，排查反复重连 */
+    private fun bindCaller(): String = Throwable().stackTrace
+        .firstOrNull {
+            it.className.substringBefore('$') != RemoteServiceManager::class.java.name &&
+                !it.className.startsWith("kotlin")
+        }
+        ?.let { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }
+        ?: "?"
 
     private fun clearCurrentBinderLocked() {
         val binder = currentBinder.getAndSet(null)
@@ -189,15 +213,35 @@ class SlotServiceConnection(
         }
     }
 
-    override fun bind() {
+    override fun bind(force: Boolean) {
         val access = RemoteAccessCoordinator.refresh()
         val backend = access.configuredBackend
+        synchronized(lock) {
+            // 熔断只针对出事的那个后端，换了后端或手动重连重新计数
+            if (force || backend != quickDeathBackend) {
+                quickDeaths = 0
+            } else if (quickDeaths >= MAX_QUICK_DEATHS) {
+                ServiceBootLogger.event("BIND_REFUSED", "slot=$slot quickDeaths=$quickDeaths caller=${bindCaller()}")
+                Timber.e(
+                    "Elevated service died right after connecting %d times, auto reconnect stopped (slot=%d)",
+                    quickDeaths,
+                    slot,
+                )
+                _state.value = RemoteServiceManager.ServiceState.Error(
+                    IllegalStateException(
+                        "elevated service exited right after connecting $quickDeaths times in a row (slot=$slot)",
+                    ),
+                )
+                return
+            }
+        }
         if (!access.isGranted(backend)) {
             val exception = RemoteAccessException(backend, access.failureOf(backend))
             ServiceBootLogger.event("BIND_DENIED", "slot=$slot backend=$backend ${exception.failure}")
             Timber.w(exception)
             synchronized(lock) {
-                boundBackend = null
+                // 已起的进程不收掉就成了孤儿，之后的死亡还会回写状态
+                unbindLocked()
                 _state.value = RemoteServiceManager.ServiceState.Error(exception)
             }
             return
@@ -229,7 +273,7 @@ class SlotServiceConnection(
             boundBackend = backend
             boundIdentity = identity
             attempt = connectAttempt.incrementAndGet()
-            ServiceBootLogger.event("BIND", "slot=$slot backend=$backend attempt=$attempt")
+            ServiceBootLogger.event("BIND", "slot=$slot backend=$backend attempt=$attempt caller=${bindCaller()}")
             _state.value = RemoteServiceManager.ServiceState.Connecting
             ServiceBootLogger.event("CONNECTING", "slot=$slot backend=$backend attempt=$attempt")
             connectors.getValue(backend).connect(connectorCallbacks)
@@ -330,15 +374,17 @@ class SlotServiceConnection(
             timeoutMs ?: defaultWaitMs(boundBackend ?: RemoteAccessCoordinator.configuredBackend())
         return try {
             withTimeout(waitMs) {
-                _state.first {
-                    it is RemoteServiceManager.ServiceState.Connected || it is RemoteServiceManager.ServiceState.Error
-                }.let { currentState ->
-                    when (currentState) {
-                        is RemoteServiceManager.ServiceState.Connected -> currentState.service
-                        is RemoteServiceManager.ServiceState.Error -> throw currentState.exception
-                        else -> error("Unexpected state: $currentState")
+                // 连接中进程就死了会落到 Disconnected，不能干等到超时
+                _state.first { it !is RemoteServiceManager.ServiceState.Connecting }
+                    .let { currentState ->
+                        when (currentState) {
+                            is RemoteServiceManager.ServiceState.Connected -> currentState.service
+                            is RemoteServiceManager.ServiceState.Error -> throw currentState.exception
+                            else -> throw IllegalStateException(
+                                "elevated service exited while connecting: $currentState (slot=$slot)",
+                            )
+                        }
                     }
-                }
             }
         } catch (e: TimeoutCancellationException) {
             ServiceBootLogger.event("GET_INSTANCE_TIMEOUT", "slot=$slot after ${waitMs}ms state=${_state.value}")
@@ -417,5 +463,9 @@ class SlotServiceConnection(
 
     private companion object {
         const val DUMP_TIMEOUT_MS = 3_000L
+
+        /** 连上后这么快就死算「起来就崩」，连续 [MAX_QUICK_DEATHS] 次停止自动重连 */
+        const val QUICK_DEATH_MS = 10_000L
+        const val MAX_QUICK_DEATHS = 3
     }
 }

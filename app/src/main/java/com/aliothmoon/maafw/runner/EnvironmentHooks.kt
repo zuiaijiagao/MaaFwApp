@@ -10,6 +10,7 @@ import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.privileged.PrivilegedServicePort
 import com.aliothmoon.maafw.privileged.ServiceConnectResult
+import com.aliothmoon.maafw.privileged.callWithTimeout
 import com.aliothmoon.maafw.privileged.message
 import com.aliothmoon.maafw.privileged.remoteAccessMessage
 import com.aliothmoon.maafw.schedule.UnlockGestureReader
@@ -21,6 +22,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import timber.log.Timber
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * 取当前服务面做一次调用，拿不到或抛了就用 [default]
@@ -223,15 +226,18 @@ class WakeUnlockHook(
         }
         val result = WakeResult.fromCode(code)
         if (result.isUnlocked || !keyguardLocked()) return EngageResult.Skipped()
-        recordFailure(ctx, credential, startedAt)
-        return EngageResult.Failed(result.message)
+        val trace = recordFailure(ctx, credential, startedAt)
+        // 提权服务断连导致未实际执行解锁，归因为后端失联而非锁屏/凭证问题
+        val notRun = if (result == WakeResult.IPC_FAILED) NotRunCause.BackendDown else NotRunCause.HookFailed
+        val message = wakeFailureMessage(result, settings.wakeUnlockType.value, parseWakeTraceSummary(trace))
+        return EngageResult.Failed(message, notRun = notRun)
     }
 
     /**
      * 解锁失败多半没人在跟前，只一句原因查不下去：配置摘要与特权侧的步骤耗时写进本轮运行日志
      * （会话日志排在解锁前，没跑起来的一轮也归档）。运行日志可能随推送外发，两段都不带 PIN、位数与轨迹
      */
-    private suspend fun recordFailure(ctx: RunContext, credential: UnlockCredential, startedAt: Long) {
+    private suspend fun recordFailure(ctx: RunContext, credential: UnlockCredential, startedAt: Long): String {
         val recordedAt = if (credential is UnlockCredential.Gesture) gestures.recordedAtMs() else null
         ctx.journal.warn(
             ctx.executionId,
@@ -246,6 +252,7 @@ class WakeUnlockHook(
         // 旧版特权进程没有这个方法，proxy 读回 null
         val trace = servicePort.callOrDefault("getLastWakeTrace", "") { it.getLastWakeTrace(startedAt).orEmpty() }
         if (trace.isNotBlank()) ctx.journal.info(ctx.executionId, uiTextOf(R.string.run_log_wake_trace, trace))
+        return trace
     }
 
     companion object {
@@ -300,6 +307,8 @@ class ScreenSaverHook(
 class CloseTargetAppHook(
     private val servicePort: PrivilegedServicePort,
     private val settings: AppSettingsGateway,
+    private val stopDisplayTimeout: Duration = STOP_DISPLAY_TIMEOUT,
+    private val stopTargetTimeout: Duration = STOP_TARGET_TIMEOUT,
 ) : RunEnvHook {
 
     override val id: String = "close-target-app"
@@ -317,10 +326,20 @@ class CloseTargetAppHook(
             // 投递被拒或用户手动停时把人家的应用关掉，太粗暴；时长上限到点停的不算用户接手，照关
             val ranToEnd = reason is RunEndReason.Ran &&
                 (reason.result !is ExecutionResult.Cancelled || ctx.stoppedAtLimit.get())
-            if (ranToEnd) {
-                servicePort.callOrDefault("stopTargetApp", false) { it.stopTargetApp() }
+            if (!ranToEnd || servicePort.serviceOrNull() == null) return@Release
+            // 先拆虚拟屏再强停：存活虚拟屏上强杀唯一 Activity 会触发 Shell Transition 5s 超时，阻塞主屏上滑；
+            // 两步分别限时并合计留在 RunLauncher.RELEASE_TIMEOUT_MS（10s）内，关屏超时仍继续强停
+            val displayStopped = servicePort.callWithTimeout(stopDisplayTimeout) { it.stopVirtualDisplay() }
+            if (displayStopped == null) {
+                Timber.w("stopVirtualDisplay timed out or failed during teardown, proceeding to stopTargetApp")
             }
+            servicePort.callWithTimeout(stopTargetTimeout) { it.stopTargetApp() }
         })
+    }
+
+    private companion object {
+        val STOP_DISPLAY_TIMEOUT = 4.seconds
+        val STOP_TARGET_TIMEOUT = 4.seconds
     }
 }
 

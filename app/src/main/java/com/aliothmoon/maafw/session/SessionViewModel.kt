@@ -941,6 +941,10 @@ class SessionViewModel(
             is SessionIntent.AttachPreviewSurface -> {
                 activePreviewPortNow().attachSurface(intent.surface)
             }
+            // 画中画时降帧率：作用于当前这块屏
+            is SessionIntent.SetPreviewPipMode -> activePreviewPortNow().setMinIntervalMs(
+                if (intent.inPip) PreviewPort.PIP_MIN_INTERVAL_MS else PreviewPort.DEFAULT_MIN_INTERVAL_MS,
+            )
 
             is SessionIntent.DetachPreviewSurface -> {
                 // 只在手上这块就是它时才摘：格子已接过去或已换屏，这次迟到的解绑认空
@@ -975,8 +979,8 @@ class SessionViewModel(
     }
 
     /**
-     * 先强停看门狗盯着的目标应用，再停虚拟屏：只停屏的话按钮名不副实，应用还在后台活着。
-     * 没有目标包（还没跑过一轮）或强停失败都照样关屏——屏一没，屏上的应用也跟着走
+     * 先停虚拟屏再强停目标应用：存活虚拟屏上强杀唯一 Activity 会触发 Shell Transition 5s 超时，
+     * 阻塞主屏上滑手势；先拆屏直接移除任务区再强停残留进程
      *
      * 只用现成连接：一颗次级按钮，不值得为它弹授权请求
      */
@@ -995,8 +999,6 @@ class SessionViewModel(
             }
             return
         }
-        val stopped = servicePort.callWithTimeout(CLOSE_TARGET_TIMEOUT) { it.stopTargetApp() }
-        if (stopped != true) Timber.w("stopTargetApp did not succeed (%s), closing the display anyway", stopped)
         try {
             servicePort.callOrRestart(service, "stopVirtualDisplay", DISPLAY_CALL_TIMEOUT_MS) { it.stopVirtualDisplay() }
         } catch (e: CancellationException) {
@@ -1005,6 +1007,9 @@ class SessionViewModel(
             // 卡死已重启特权进程、进程已死，两种情况屏都随进程没了
             Timber.w(e, "stopVirtualDisplay failed")
         }
+        // 屏先停再强停目标应用：停下后屏幕内容才不会再被重新抓取
+        val stopped = servicePort.callWithTimeout(CLOSE_TARGET_TIMEOUT) { it.stopTargetApp() }
+        if (stopped != true) Timber.w("stopTargetApp did not succeed (%s), closing the display anyway", stopped)
         // 多开：关目标应用＝收掉这一路，连接与进程一起收，屏消失，下次重新拉起
         if (appSettings.multiInstanceEnabled.value) {
             multiRun.stopSlot(ActiveSlotProvider.current)
@@ -1297,6 +1302,11 @@ class SessionViewModel(
             is RunnerCommandResult.Rejected ->
                 emitEffect(SessionEffect.ShowMessage(uiTextOf(R.string.msg_cannot_stop, command.reason)))
         }
+    }
+
+    override fun onCleared() {
+        previewPort.setMinIntervalMs(PreviewPort.DEFAULT_MIN_INTERVAL_MS)
+        super.onCleared()
     }
 
     private companion object {

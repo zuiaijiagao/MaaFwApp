@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.IBinder
 import android.os.SystemClock
+import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationCompat
 import com.aliothmoon.maafw.MainActivity
 import com.aliothmoon.maafw.di.AppCoroutineScope
@@ -144,16 +145,19 @@ class RunForegroundService : Service() {
 
     /** 超级岛：本轮是否已浮出过一次，之后的刷新不再浮 */
     private var islandFloated = false
+    private var lastStartId: Int = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
+        serviceActive = true
         notificationFactory.ensureChannels()
         // 必须先 startForeground 再判终态：慢一步就是 ForegroundServiceDidNotStartInTimeException
         // 这里同步读：effectiveState 的 first emit 要等调度，构造完立刻读还是初值 Idle
         val initial = busySnapshot()
-        if (!startAsForeground(buildNotification(initial, recorder.liveUpdateStatus.value))) return
+        val terminal = !initial.phase.isBusy
+        if (!startAsForeground(buildNotification(initial, recorder.liveUpdateStatus.value, forcePlain = terminal))) return
         if (!shouldKeepAlive(initial)) {
             stopNow()
             return
@@ -190,10 +194,12 @@ class RunForegroundService : Service() {
     }.distinctUntilChanged()
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastStartId = startId
         if (foregroundDenied) return START_NOT_STICKY
-        // 系统可能只走 onStartCommand；FGS 提升要在这里再保一次
+        // 系统可能只走 onStartCommand；FGS 提升要在这里再保一次，哪怕是终态/残余认领也不能省掉 startForeground
         val snapshot = busySnapshot()
-        if (!startAsForeground(buildNotification(snapshot, recorder.liveUpdateStatus.value))) {
+        val terminal = !snapshot.phase.isBusy
+        if (!startAsForeground(buildNotification(snapshot, recorder.liveUpdateStatus.value, forcePlain = terminal))) {
             return START_NOT_STICKY
         }
         if (!shouldKeepAlive(snapshot)) {
@@ -205,9 +211,12 @@ class RunForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        // 先停协程再撤通知与还闸门，免得撤完又发一条
+        serviceActive = false
         observeJob = null
-        releaseIslandGate()
         serviceScope.cancel()
+        clearProgressNotification()
+        releaseIslandGate()
         super.onDestroy()
     }
 
@@ -316,9 +325,17 @@ class RunForegroundService : Service() {
         FOCUS_NOTIFICATION_ID_BASE + (focusNotificationSeq++ % FOCUS_NOTIFICATION_ID_SLOTS)
 
     private fun stopNow() {
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        observeJob?.cancel()
+        observeJob = null
+        clearProgressNotification()
         releaseIslandGate()
-        stopSelf()
+        if (lastStartId > 0) stopSelfResult(lastStartId) else stopSelf()
+    }
+
+    private fun clearProgressNotification() {
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        runCatching { notificationManager.cancel(NOTIFICATION_ID) }
+            .onFailure { Timber.w(it, "Failed to cancel run notification") }
     }
 
     /**
@@ -377,7 +394,12 @@ class RunForegroundService : Service() {
     /**
      * [slot] 非空时正文带上屏号：常驻通知只有一条，多开时不写清是哪块屏就对不上号
      */
-    private fun buildNotification(state: RunnerState, statusText: String?, slot: Int? = null): Notification {
+    private fun buildNotification(
+        state: RunnerState,
+        statusText: String?,
+        slot: Int? = null,
+        forcePlain: Boolean = false,
+    ): Notification {
         val snapshot = RunProgressSnapshots.from(state.phase, state.activeExecution, statusText)
         val content = RunNotificationContent(
             title = getString(snapshot.title.stringRes),
@@ -393,7 +415,8 @@ class RunForegroundService : Service() {
             indeterminate = snapshot.indeterminate,
             barColor = snapshot.barColor,
         )
-        val backend = effectiveBackend()
+        // 终态或认领残留时只发普通通知：不碰 xmsfGate 也不浮超级岛
+        val backend = if (forcePlain) LiveBackend.PLAIN else effectiveBackend()
         val firstFloat = backend == LiveBackend.HYPER_ISLAND && !islandFloated
         if (firstFloat) islandFloated = true
         return notificationFactory.build(content, backend, NOTIFICATION_ID, firstFloat)
@@ -421,11 +444,10 @@ class RunForegroundService : Service() {
     }
 
     companion object {
-        private const val NOTIFICATION_ID = 1001
 
         /** 屏还在、任务不在时，隔多久查一次屏是否已被收掉 */
         private const val SCREEN_FOLLOW_UP_MS = 2_000L
-
+        internal const val NOTIFICATION_ID = 1001
         private const val MIN_UPDATE_INTERVAL_MS = 1_000L
 
         private const val FOCUS_CHANNEL_ID = "run_focus"
@@ -433,6 +455,33 @@ class RunForegroundService : Service() {
         /** 与 [NOTIFICATION_ID] 隔开一段，循环取用；一轮里堆几十条通知本身就是 PI 配错了 */
         private const val FOCUS_NOTIFICATION_ID_BASE = 1100
         private const val FOCUS_NOTIFICATION_ID_SLOTS = 20
+
+        @Volatile
+        private var serviceActive = false
+
+        private fun reclaimAction(context: Context): String =
+            "${context.packageName}.action.RECLAIM_ORPHAN_FGS"
+
+        internal fun hasOrphanForegroundNotification(
+            notifications: Array<StatusBarNotification>?,
+        ): Boolean = notifications.orEmpty().any { sbn ->
+            sbn.id == NOTIFICATION_ID &&
+                (sbn.notification.flags and Notification.FLAG_FOREGROUND_SERVICE) != 0
+        }
+
+        /** App 撤不掉带 FGS 标记的残留进度通知，只能在空闲回前台时 startForeground 认领后再撤 */
+        fun reclaimOrphanForegroundIfNeeded(context: Context, phase: RunnerPhase) {
+            if (phase.isBusy || serviceActive || SpecialUseFgsGate.isDenied(context)) return
+            val manager = context.getSystemService(NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            val hasOrphan = runCatching {
+                hasOrphanForegroundNotification(manager.activeNotifications)
+            }.getOrDefault(false)
+            if (!hasOrphan) return
+            Timber.w("RunForegroundService: orphan FGS progress notification detected, reclaiming")
+            val intent = Intent(context, RunForegroundService::class.java).setAction(reclaimAction(context))
+            runCatching { context.startForegroundService(intent) }
+                .onFailure { Timber.w(it, "RunForegroundService: orphan FGS reclaim start failed") }
+        }
 
         fun start(context: Context) {
             if (SpecialUseFgsGate.isDenied(context)) {

@@ -315,7 +315,7 @@ sealed interface SessionIntent {
 
     data class SetTelemetryEnabled(val enabled: Boolean) : SessionIntent
 
-    /** 关掉目标应用：先强停它再停虚拟屏；运行中先要用户点头（[SessionEffect.ConfirmCloseTargetApp]） */
+    /** 关掉目标应用：先停虚拟屏再强停它；运行中先要用户点头（[SessionEffect.ConfirmCloseTargetApp]） */
     data object CloseTargetApp : SessionIntent
 
     /** 运行中点过头的那次，不再问 */
@@ -378,11 +378,11 @@ sealed interface SessionIntent {
      * 尺寸对不上虚拟屏时不要发：特权进程按 Surface 尺寸贴图，对不上就是拉伸的画面
      */
     data class AttachPreviewSurface(val surface: Surface) : SessionIntent
-
     /**
      * [surface] 是这次要解绑的面；非空时只在「手上这块就是它」才真解绑，否则作废
      */
     data class DetachPreviewSurface(val surface: Surface? = null) : SessionIntent
+    data class SetPreviewPipMode(val inPip: Boolean) : SessionIntent
 
     /**
      * 用户在全屏预览上的手动操作；坐标由 UI 换算到虚拟屏坐标系后传入

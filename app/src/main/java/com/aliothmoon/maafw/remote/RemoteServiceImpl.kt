@@ -11,6 +11,7 @@ import com.aliothmoon.maafw.bridge.TextInputDispatcher
 import com.aliothmoon.maafw.constant.AppFiles
 import com.aliothmoon.maafw.constant.DefaultDisplayConfig
 import com.aliothmoon.maafw.constant.DisplayMode
+import com.aliothmoon.maafw.constant.VirtualDisplayStatus
 import com.aliothmoon.maafw.maa.MaaFrameworkLoader
 import com.aliothmoon.maafw.remote.internal.ActivityUtils
 import com.aliothmoon.maafw.remote.internal.DisplayLifecycle
@@ -198,9 +199,14 @@ class RemoteServiceImpl : RemoteService.Stub() {
         this.piRoot = piRoot
         // agent child 的 cwd 与上游 MaaPiCli 对齐，取 PI 根
         runner.setProjectRoot(piRoot)
-        // Android 12 起子进程会被 phantom process killer 收割，接 native 前先关掉
-        // agent child 同样吃这条：它是特权进程 fork 出来的，不关就会被一起收走
-        PermissionGrantHelper.disablePhantomProcessKiller()
+        // Android 12 起子进程会被 phantom process killer 收割，在后台线程关闭；
+        // 同步跑会拖住不限时的 setup binder 直调，命令卡住整轮就起不来
+        if (!PermissionGrantHelper.isPhantomKillerDisabled) {
+            Thread({ PermissionGrantHelper.disablePhantomProcessKiller() }, "phantom-killer-setup").apply {
+                isDaemon = true
+                start()
+            }
+        }
         runCatching(StaleAgentReaper::reapOnce).onFailure { Ln.w("$TAG: reap stale agents failed: ${it.message}") }
         // 特权进程是 shell/root 身份，app 建的目录未必可写，这里自己建一遍
         if (!logDir.isNullOrBlank() && ensureWritableDir(logDir)) {
@@ -248,6 +254,12 @@ class RemoteServiceImpl : RemoteService.Stub() {
         ProcessExitQuery.query(packageName, sinceMs, maxNum).toWireJson()
 
     override fun getVirtualDisplayFlagTier(): Int = VirtualDisplayManager.getFlagTier()
+
+    override fun getVirtualDisplayStatusJson(): String = VirtualDisplayStatus(
+        displayId = VirtualDisplayManager.getDisplayId(),
+        flagTier = VirtualDisplayManager.getFlagTier(),
+        displayGroupId = VirtualDisplayManager.getDisplayGroupId(),
+    ).toWireJson()
 
     override fun dumpSystemLog(sinceMs: Long, untilMs: Long, pid: Int, processPrefix: String?): String =
         SystemLogDump.dump(sinceMs, untilMs, pid, processPrefix.orEmpty())
@@ -402,11 +414,22 @@ class RemoteServiceImpl : RemoteService.Stub() {
 
     override fun setMonitorSurface(surface: Surface?) {
         Ln.i("$TAG: setMonitorSurface(${surface != null})")
-        NativeBridgeLib.setPreviewSurface(surface)
+        try {
+            NativeBridgeLib.setPreviewSurface(surface)
+        } finally {
+            // Binder 反序列化会新建 Surface 代理，native 已由 ANativeWindow_fromSurface 增持引用
+            surface?.release()
+        }
         synchronized(keepAliveLock) {
             previewKeepAlive = surface != null
             if (previewKeepAlive) backgroundDisplayId()?.let { PowerController.ensureDisplayAwake(it) }
             syncUserActivityKeepAlive()
+        }
+    }
+
+    override fun setPreviewMinIntervalMs(intervalMs: Int) {
+        if (NativeBridgeLib.LOADED) {
+            NativeBridgeLib.setPreviewMinIntervalMs(intervalMs)
         }
     }
 

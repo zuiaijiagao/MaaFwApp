@@ -103,8 +103,8 @@ object RemoteServiceManager : PrivilegedServicePort {
     /** 收掉某块屏（解绑 + 清残留进程） */
     fun releaseSlot(slot: Int) = slots.release(slot)
 
-    override fun bind() {
-        active().bind()
+    override fun bind(force: Boolean) {
+        active().bind(force)
     }
 
     override fun unbind() {
