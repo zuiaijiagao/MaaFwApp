@@ -80,7 +80,7 @@ class ConfigBackupService(
                 .filter { it != PRIMARY_SLOT }
                 .associateWith { multiStore.dataForSlot(it).first() }
             val backup = ConfigBackupCodec.export(
-                config = configurationStore.data.first(),
+                config = multiStore.dataForSlot(PRIMARY_SLOT).first(),
                 screens = screens,
                 definition = definition,
                 schedules = scheduleStore.strategies.value,
@@ -143,7 +143,7 @@ class ConfigBackupService(
 
     private suspend fun parse(text: String, fileName: String?): ConfigReadResult {
         val definition = definition() ?: return ConfigReadResult.ProjectNotReady
-        return when (val parsed = ConfigImportParser.parse(text, fileName, definition, configurationStore.data.first())) {
+        return when (val parsed = ConfigImportParser.parse(text, fileName, definition, multiStore.dataForSlot(PRIMARY_SLOT).first())) {
             is ConfigImportParse.Parsed -> ConfigReadResult.Ready(parsed.import)
             is ConfigImportParse.Failed -> ConfigReadResult.Failed(parsed.error)
         }
@@ -160,7 +160,7 @@ class ConfigBackupService(
             when (import) {
                 is ConfigImport.Restore -> restore(import.backup, definition)
                 is ConfigImport.FromMxu -> {
-                    configurationStore.update { import.result.applyTo(it, definition) }
+                    multiStore.updateSlot(PRIMARY_SLOT) { import.result.applyTo(it, definition) }
                     // 导进来的定时都关着，不用挂闹钟
                     scheduleStore.addAll(import.result.schedules)
                 }
@@ -172,12 +172,14 @@ class ConfigBackupService(
     private suspend fun restore(backup: ConfigBackup, definition: ProjectDefinition) {
         // 读不出现有的定时就认不出哪些规则被删了、闹钟该撤哪些，宁可这次不导
         check(awaitSchedulesLoaded()) { "schedule rules not loaded" }
-        val restored = configurationStore.update { ConfigBackupCodec.restore(backup, it, definition) }
+        val restored = multiStore.updateSlot(PRIMARY_SLOT) { ConfigBackupCodec.restore(backup, it, definition) }
         // 子屏按文件里各自的段落覆盖；文件里没提到的屏原样留着（删屏是设置页的事，不是导入的事）
+        // 先把文件里提到的屏一次建齐，再逐块写配置：否则每 ensureSlot 一次界面就会
+        // 看到一块新屏，而它的配置此刻还是从 0 号播种来的副本，得等写完才换成自己的
+        backup.screens.filter { it.slot > PRIMARY_SLOT }.forEach { slotListStore.ensureSlot(it.slot) }
         backup.screens.forEach { screen ->
             if (screen.slot <= PRIMARY_SLOT) return@forEach
             runCatching {
-                slotListStore.ensureSlot(screen.slot)
                 multiStore.updateSlot(screen.slot) { current ->
                     ConfigBackupCodec.restore(backup, current, definition, screen.configuration)
                 }
