@@ -16,6 +16,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -137,13 +140,38 @@ class RunLauncher(
 
     /** 正在投递的 launch 与在 [awaitTurn] 里等着的（排队的定时、等着重解 PI 的）个数 */
     private val waiting = AtomicInteger(0)
+    private val _hasWaiters = MutableStateFlow(false)
 
     /**
-     * 后面还有一轮要上；收尾里要断开特权进程、收起界面的挂载物看它，免得把那一轮要用的连接断掉
+     * 后面还有一轮要上；收尾里要断开特权进程、收起界面的挂载物与关机倒计时看它，免得把那一轮要用的连接断掉
      *
      * 投递全程都算，不只等收尾那一下：本轮的检查与挂载期间，上一轮的收尾随时可能正好走到那一项
      */
     val hasWaiters: Boolean get() = waiting.get() > 0
+
+    val hasWaitersFlow: StateFlow<Boolean> = _hasWaiters.asStateFlow()
+
+    private fun enterWaiting() {
+        _hasWaiters.value = waiting.incrementAndGet() > 0
+    }
+
+    private fun leaveWaiting() {
+        _hasWaiters.value = waiting.decrementAndGet() > 0
+    }
+
+    /**
+     * 关机倒计时走完后尝试独占投递闸门：有新任务排队或在跑时返回 null 放弃关机，
+     * 拿到后在 [block] 期间拦住新到达的投递
+     */
+    suspend fun <T> withShutdownGuard(block: suspend () -> T): T? {
+        if (!gate.tryLock()) return null
+        return try {
+            if (hasWaiters || runnerPort.state.value.phase.isBusy) return null
+            block()
+        } finally {
+            gate.unlock()
+        }
+    }
 
     /**
      * @param configurationId null 跑当前激活的那份；定时规则可以指定别的
@@ -151,6 +179,7 @@ class RunLauncher(
      * @param steps 非 null 时把每个挂载物的落点抄一份给调用方，用于记账
      * @param signals 用户的打断面；只有会等待的挂载物（倒计时）读它
      * @param progress 挂载物的进度上报口；调用方决定往哪显示
+     * @param range 非 null 时这一轮只跑配置里的一段任务，见 [TaskRange]
      */
     suspend fun launch(
         trigger: RunTrigger,
@@ -161,13 +190,13 @@ class RunLauncher(
         steps: RunStepSink? = null,
         signals: RunSignals = RunSignals(),
         progress: RunProgress = RunProgress { _, _ -> },
-        startFromInstanceId: String? = null,
+        range: TaskRange? = null,
     ): RunLaunchResult {
-        waiting.incrementAndGet()
+        enterWaiting()
         val result = try {
-            dispatch(trigger, acknowledged, configurationId, requestId, whenBusy, steps, signals, progress, startFromInstanceId)
+            dispatch(trigger, acknowledged, configurationId, requestId, whenBusy, steps, signals, progress, range)
         } finally {
-            waiting.decrementAndGet()
+            leaveWaiting()
         }
         return result.also { logOutcome(trigger, configurationId, it) }
     }
@@ -181,7 +210,7 @@ class RunLauncher(
         steps: RunStepSink?,
         signals: RunSignals,
         progress: RunProgress,
-        startFromInstanceId: String?,
+        range: TaskRange?,
     ): RunLaunchResult {
         if (whenBusy is WhenBusy.Queue) {
             var held = false
@@ -212,7 +241,7 @@ class RunLauncher(
                 configurationId,
                 clientVersion = BuildConfig.VERSION_NAME,
                 clientLanguage = AppLocales.currentProjectTag(),
-                startFromInstanceId = startFromInstanceId,
+                range = range,
             )
             val plan = when (built) {
                 RunPlanResult.NoExecutableTasks -> return RunLaunchResult.NoExecutableTasks
@@ -311,11 +340,11 @@ class RunLauncher(
      * 落回 Idle 后它的收尾还在撤屏保、熄屏，与本轮的 engage 交错
      */
     private suspend fun awaitTurn(progress: RunProgress) {
-        waiting.incrementAndGet()
+        enterWaiting()
         try {
             acquireTurn(progress)
         } finally {
-            waiting.decrementAndGet()
+            leaveWaiting()
         }
     }
 

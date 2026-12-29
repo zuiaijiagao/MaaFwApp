@@ -100,6 +100,8 @@ class SlotServiceConnection(
 
     private val connectorCallbacks = object : RemoteServiceConnectorBackend.Callbacks {
         override fun onConnected(backend: RemoteBackend, binder: IBinder) {
+            // 先于 Connected 发布前把特权侧实验开关送达，避免首轮操作读到空集合
+            RemoteServiceManager.pushLabFlags(RemoteService.Stub.asInterface(binder))
             val service: RemoteService
             synchronized(lock) {
                 if (boundBackend != backend) {

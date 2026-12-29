@@ -48,6 +48,24 @@ class GitHubUpdateTest {
     )
 
     @Test
+    fun `unchanged first page does not hide a newly uploaded APK on the second page`() = runBlocking {
+        val gateway = RecordingHttpClientHelper(
+            FakeHttpResponse(200, page(0), headers = mapOf("ETag" to "page-one")),
+            FakeHttpResponse(
+                200, releases(release("v1.6.0"), release("v1.5.0", assets = assets(asset("app.apk")))),
+                headers = mapOf("ETag" to "page-two"),
+            ),
+            FakeHttpResponse(304, ""),
+            FakeHttpResponse(200, releases(release("v1.6.0", assets = assets(asset("app.apk"))))),
+        )
+        val github = client(gateway)
+        assertEquals("v1.5.0", (github.check(checkRequest()) as UpdateCheckResult.UpdateAvailable).info.version)
+        assertEquals("v1.6.0", (github.check(checkRequest()) as UpdateCheckResult.UpdateAvailable).info.version)
+        assertEquals("page-one", gateway.requests[2].second["If-None-Match"])
+        assertEquals("page-two", gateway.requests[3].second["If-None-Match"])
+    }
+
+    @Test
     fun `check picks highest channel eligible release with an apk for the abi`() = runBlocking {
         val gateway = RecordingHttpClientHelper(
             FakeHttpResponse(
@@ -520,6 +538,25 @@ class GitHubUpdateTest {
 
         assertEquals("v1.5.0", (resolve as UpdateResolveResult.Resolved).update.version)
         assertEquals(1, gateway.requests.size)
+    }
+
+    @Test
+    fun `a check answered by mirror drops the older cached pick`() = runBlocking {
+        val gateway = RecordingHttpClientHelper(
+            FakeHttpResponse(200, releases(release("v1.1.0", assets = assets(asset("app-arm64-v8a.apk"))))),
+            FakeHttpResponse(200, releases(release("v1.2.0", assets = assets(asset("app-arm64-v8a.apk"))))),
+        )
+        var mirrorAnswer: MirrorChyanLatestApi.Latest? = null
+        val github = GitHubUpdateClient(api(gateway)) { _, _, _, _ -> mirrorAnswer }
+
+        github.check(checkRequest())
+        mirrorAnswer = mirror("1.2.0")
+        val prompted = github.check(checkRequest()) as UpdateCheckResult.UpdateAvailable
+        assertEquals("1.2.0", prompted.info.version)
+
+        mirrorAnswer = null
+        val resolved = github.resolve(resolveRequest()) as UpdateResolveResult.Resolved
+        assertEquals("v1.2.0", resolved.update.version)
     }
 
     @Test

@@ -36,6 +36,7 @@ data class SettingsUiState(
     val virtualScreens: List<Int> = listOf(0),
     /** 界面当前在操作哪块屏 */
     val activeSlot: Int = 0,
+    val labEnabledCount: Int = 0,
 )
 
 data class UpdatePanelState(

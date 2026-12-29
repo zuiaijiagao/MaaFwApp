@@ -165,7 +165,7 @@ class MultiRunCoordinator(
         whenBusy: WhenBusy = WhenBusy.Reject,
         configurationId: RunConfigurationId? = null,
         acknowledged: Set<ConfirmToken> = emptySet(),
-        startFromInstanceId: String? = null,
+        range: TaskRange? = null,
         requestId: RunRequestId? = null,
         steps: RunStepSink? = null,
         progress: RunProgress = RunProgress { _, _ -> },
@@ -183,7 +183,7 @@ class MultiRunCoordinator(
             steps = steps,
             signals = signals,
             progress = progress,
-            startFromInstanceId = startFromInstanceId,
+            range = range,
         )
         if (result is RunLaunchResult.NeedsConfirmation) {
             // 不是失败，在等用户确认；真起来了会再走下面那一步
@@ -210,12 +210,12 @@ class MultiRunCoordinator(
         slot: Int,
         trigger: RunTrigger,
         acknowledged: Set<ConfirmToken> = emptySet(),
-        startFromInstanceId: String? = null,
+        range: TaskRange? = null,
     ): RunLaunchResult = launchSlot(
         slot = slot,
         trigger = trigger,
         acknowledged = acknowledged,
-        startFromInstanceId = startFromInstanceId,
+        range = range,
     )
 
     /**

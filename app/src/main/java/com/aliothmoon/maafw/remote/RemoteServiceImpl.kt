@@ -11,6 +11,7 @@ import com.aliothmoon.maafw.bridge.TextInputDispatcher
 import com.aliothmoon.maafw.constant.AppFiles
 import com.aliothmoon.maafw.constant.DefaultDisplayConfig
 import com.aliothmoon.maafw.constant.DisplayMode
+import com.aliothmoon.maafw.constant.TextInputResult
 import com.aliothmoon.maafw.constant.VirtualDisplayStatus
 import com.aliothmoon.maafw.maa.MaaFrameworkLoader
 import com.aliothmoon.maafw.remote.internal.ActivityUtils
@@ -33,8 +34,11 @@ import com.aliothmoon.maafw.remote.internal.LogcatRetention
 import com.aliothmoon.maafw.remote.internal.MaafwLogRetention
 import com.aliothmoon.maafw.remote.internal.PathDiagnosis
 import com.aliothmoon.maafw.remote.internal.ProcessExitQuery
+import com.aliothmoon.maafw.remote.internal.RemoteLabFlags
+import com.aliothmoon.maafw.remote.internal.ScheduleDaemonHost
 import com.aliothmoon.maafw.remote.internal.SystemLogDump
 import com.aliothmoon.maafw.remote.internal.ThreadDump
+import com.aliothmoon.maafw.remote.internal.TouchDisableModeGuard
 import com.aliothmoon.maafw.remote.internal.WakeUnlockController
 import com.aliothmoon.maafw.remote.internal.XmsfFirewall
 import com.aliothmoon.maafw.remote.recovery.RecoveryCoordinator
@@ -45,6 +49,7 @@ import com.aliothmoon.maafw.third.Ln
 import com.aliothmoon.maafw.third.wrappers.ServiceManager
 import com.aliothmoon.maafw.third.Workarounds
 import android.graphics.Bitmap
+import android.view.KeyEvent
 import android.view.Surface
 import android.os.Process
 import android.provider.Settings
@@ -79,7 +84,8 @@ class RemoteServiceImpl : RemoteService.Stub() {
 
     // 主屏真实触摸会占满全局 userActivity 节流，预览或任务期间单独给虚拟屏续命
     private val keepAliveLock = Any()
-    private var previewKeepAlive = false
+    private var previewAttached = false
+    private var previewHeld = false
 
     @Volatile
     private var logDir: String? = null
@@ -150,25 +156,36 @@ class RemoteServiceImpl : RemoteService.Stub() {
 
     // ── 亮屏与解锁 ──
 
-    override fun unlock(credential: String?): Int =
-        WakeUnlockController.unlock(credential.orEmpty())
+    override fun unlock(credential: String?): Int {
+        ensureRecoveryReady()
+        return WakeUnlockController.unlock(credential.orEmpty())
+    }
 
-    override fun testUnlock(credential: String?): Int =
-        WakeUnlockController.testUnlock(credential.orEmpty())
+    override fun testUnlock(credential: String?): Int {
+        ensureRecoveryReady()
+        return WakeUnlockController.testUnlock(credential.orEmpty())
+    }
 
     override fun lockAndSleep(): Int = WakeUnlockController.lockAndSleep()
 
-    override fun startGestureRecord(timeoutMs: Int) = GestureRecorder.start(timeoutMs)
+    override fun startGestureRecord(timeoutMs: Int) {
+        ensureRecoveryReady()
+        GestureRecorder.start(timeoutMs)
+    }
 
     override fun pollGestureRecord(): String = GestureRecorder.poll()
 
     override fun cancelGestureRecord() = GestureRecorder.cancel()
 
-    override fun unlockWithGesture(gestureJson: String?): Int =
-        WakeUnlockController.unlockWithGesture(gestureJson.orEmpty())
+    override fun unlockWithGesture(gestureJson: String?): Int {
+        ensureRecoveryReady()
+        return WakeUnlockController.unlockWithGesture(gestureJson.orEmpty())
+    }
 
-    override fun testUnlockGesture(gestureJson: String?): Int =
-        WakeUnlockController.testUnlockGesture(gestureJson.orEmpty())
+    override fun testUnlockGesture(gestureJson: String?): Int {
+        ensureRecoveryReady()
+        return WakeUnlockController.testUnlockGesture(gestureJson.orEmpty())
+    }
 
     override fun isScreenOn(): Boolean =
         runCatching { ServiceManager.getPowerManager().isScreenOn(0) }.getOrDefault(true)
@@ -288,10 +305,28 @@ class RemoteServiceImpl : RemoteService.Stub() {
         NativeLogLib.setTzOffsetSeconds(offsetSec)
     }
 
+    private fun runtimeLogFile(fileName: String?): File? {
+        if (fileName.isNullOrBlank() || '/' in fileName || ".." in fileName) return null
+        return File(RemoteRuntimePaths.runtimeDir(RootUserService.callerUserId()), fileName).takeIf { it.isFile }
+    }
+
+    override fun readRuntimeLogChunk(fileName: String?, offset: Long, maxBytes: Int): ByteArray {
+        val file = runtimeLogFile(fileName) ?: return ByteArray(0)
+        return runCatching {
+            RandomAccessFile(file, "r").use { raf ->
+                raf.seek(offset.coerceAtLeast(0L))
+                val buf = ByteArray(maxBytes.coerceIn(256, 65_536))
+                val read = raf.read(buf)
+                if (read <= 0) ByteArray(0) else buf.copyOf(read)
+            }
+        }.getOrDefault(ByteArray(0))
+    }
+
+    override fun millisSinceForceStop(packageName: String?): Long =
+        packageName?.let(ActivityUtils::millisSinceForceStop) ?: -1L
+
     override fun readRuntimeLogTail(fileName: String?, maxBytes: Int): String {
-        if (fileName.isNullOrBlank() || '/' in fileName || ".." in fileName) return ""
-        val file = File(RemoteRuntimePaths.RUNTIME_DIR, fileName)
-        if (!file.isFile) return ""
+        val file = runtimeLogFile(fileName) ?: return ""
         return runCatching {
             val cap = maxBytes.coerceIn(256, 65_536)
             RandomAccessFile(file, "r").use { raf ->
@@ -326,6 +361,21 @@ class RemoteServiceImpl : RemoteService.Stub() {
         if (packageName.isNullOrBlank()) return ""
         return SystemLogDump.dumpAvcDenied(packageName, pids ?: IntArray(0))
     }
+
+    override fun setLabFlags(enabledIds: Array<out String>?) {
+        RemoteLabFlags.update(enabledIds?.toList().orEmpty())
+    }
+
+    override fun setPrimaryScreenKeepOn(enabled: Boolean) {
+        PowerController.setPrimaryScreenKeepOn(enabled)
+    }
+
+    override fun shutdown(): Boolean {
+        Ln.i("$TAG: shutdown requested")
+        return ServiceManager.getPowerManager().shutdown()
+    }
+
+    override fun syncScheduleDaemon(plan: String?): Boolean = ScheduleDaemonHost.sync(plan)
 
     override fun dumpThreads(): String = ThreadDump.capture()
 
@@ -379,9 +429,16 @@ class RemoteServiceImpl : RemoteService.Stub() {
 
     private fun startBackgroundDisplay(): Int {
         val reused = BackgroundDisplay.displayId()
-        if (reused != DefaultDisplayConfig.DISPLAY_NONE && !PowerController.ensureDisplayAwake(reused)) {
-            Ln.w("$TAG: display $reused asleep, recreating")
-            stopBackgroundDisplay()
+        if (reused != DefaultDisplayConfig.DISPLAY_NONE) {
+            val problem = when {
+                !PowerController.ensureDisplayAwake(reused) -> "asleep"
+                !BackgroundDisplay.stillComposes() -> "no longer composing"
+                else -> null
+            }
+            if (problem != null) {
+                Ln.w("$TAG: display $reused $problem, recreating")
+                stopBackgroundDisplay()
+            }
         }
         return BackgroundDisplay.start().also { syncUserActivityKeepAlive() }
     }
@@ -403,7 +460,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
         val target = PowerController.targetKeepAliveDisplay(
             backgroundDisplayId(),
             taskKeepAlive = isTaskKeepAlive(),
-            previewKeepAlive = previewKeepAlive,
+            previewKeepAlive = previewAttached || previewHeld,
         )
         if (target != null) {
             PowerController.startUserActivityKeepAlive(target)
@@ -492,10 +549,15 @@ class RemoteServiceImpl : RemoteService.Stub() {
             surface?.release()
         }
         synchronized(keepAliveLock) {
-            previewKeepAlive = surface != null
-            if (previewKeepAlive) backgroundDisplayId()?.let { PowerController.ensureDisplayAwake(it) }
+            previewAttached = surface != null
+            if (previewAttached) backgroundDisplayId()?.let { PowerController.ensureDisplayAwake(it) }
             syncUserActivityKeepAlive()
         }
+    }
+
+    override fun setPreviewHeld(held: Boolean) = synchronized(keepAliveLock) {
+        previewHeld = held
+        syncUserActivityKeepAlive()
     }
 
     override fun setPreviewMinIntervalMs(intervalMs: Int) {
@@ -522,6 +584,29 @@ class RemoteServiceImpl : RemoteService.Stub() {
 
     override fun touchUp(x: Int, y: Int, contact: Int) =
         withVirtualDisplay { InputControlUtils.up(x, y, contact, it) }
+
+    override fun injectText(text: String?): Int {
+        val status = activeInputDisplayStatus() ?: return TextInputResult.NO_DISPLAY
+        val content = text.orEmpty()
+        if (content.isEmpty()) return TextInputResult.OK
+        return TextInputDispatcher.inputManually(content, status.displayId)
+    }
+
+    override fun sendKey(keyCode: Int): Boolean {
+        if (keyCode !in ALLOWED_PREVIEW_KEYS) {
+            Ln.w("$TAG: sendKey rejected disallowed keyCode=$keyCode")
+            return false
+        }
+        val status = activeInputDisplayStatus() ?: return false
+        return InputControlUtils.sendKey(keyCode, status.displayId)
+    }
+
+    private fun activeInputDisplayStatus(): VirtualDisplayStatus? {
+        if (virtualDisplayMode.get() == DisplayMode.PRIMARY) return null
+        val status = BackgroundDisplay.status()
+        if (status.displayId == DefaultDisplayConfig.DISPLAY_NONE || !status.hasOwnFocus) return null
+        return status
+    }
 
     private inline fun withVirtualDisplay(action: (Int) -> Unit) {
         if (virtualDisplayMode.get() == DisplayMode.PRIMARY) return
@@ -558,6 +643,8 @@ class RemoteServiceImpl : RemoteService.Stub() {
     }
 
     override fun isRunning(): Boolean = runner.isRunning()
+
+    override fun finishWebView(id: Long, success: Boolean) = runner.finishWebView(id, success)
 
     override fun saveCachedImage(path: String?): Boolean =
         !path.isNullOrBlank() && runner.saveCachedImage(path)
@@ -668,13 +755,14 @@ class RemoteServiceImpl : RemoteService.Stub() {
      *
      * [ScreenManager.destroy] 尤其漏不得——它撤的是**物理主屏**的强改尺寸，
      * 漏掉的话用户会留在一块被改小的屏幕上，而且只能靠再拉一次特权进程才撤得回来。
-     * 它自己按 flag 文件判要不要动手，没改过时是空操作
+     * 它自己按内存标记与恢复日志判要不要动手，没改过时是空操作
      */
     private fun cleanup() {
         step("game fps") { GameFpsMonitor.stop() }
         RecoveryCoordinator.runEmergencyCleanupUnderLease {
             step("screen size") { ScreenManager.destroy() }
             step("power") { PowerController.destroy() }
+            step("touch disable mode") { TouchDisableModeGuard.restoreIfNeeded() }
             // 排在拆屏之前：拆屏要排在卡住的显示调用后面等锁，被退出期限掐掉时断网规则还留在 netd 里，得等下次拉起才放开
             step("xmsf") { XmsfFirewall.restoreIfNeeded() }
         }
@@ -735,5 +823,13 @@ class RemoteServiceImpl : RemoteService.Stub() {
         const val TAG = "RemoteService"
         const val HEARTBEAT_INTERVAL_MS = 5_000L
         const val PREVIEW_SHUTDOWN_TIMEOUT_MS = 1_000L
+        val ALLOWED_PREVIEW_KEYS = setOf(
+            KeyEvent.KEYCODE_DEL,
+            KeyEvent.KEYCODE_ENTER,
+            KeyEvent.KEYCODE_BACK,
+            KeyEvent.KEYCODE_ESCAPE,
+            KeyEvent.KEYCODE_FORWARD_DEL,
+            KeyEvent.KEYCODE_TAB,
+        )
     }
 }

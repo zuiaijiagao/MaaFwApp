@@ -141,6 +141,18 @@ open class FakePrivilegedService : RemoteService {
     override fun touchDown(x: Int, y: Int, contact: Int) = Unit
     override fun touchMove(x: Int, y: Int, contact: Int) = Unit
     override fun touchUp(x: Int, y: Int, contact: Int) = Unit
+    var injectTextResult: Int = com.aliothmoon.maafw.constant.TextInputResult.OK
+    val injectedTexts = mutableListOf<String>()
+    override fun injectText(text: String?): Int {
+        injectedTexts += text.orEmpty()
+        return injectTextResult
+    }
+    var sendKeyResult: Boolean = true
+    val sentKeys = mutableListOf<Int>()
+    override fun sendKey(keyCode: Int): Boolean {
+        sentKeys += keyCode
+        return sendKeyResult
+    }
     var grantPermissionsCalls: MutableList<Triple<String, Int, Int>> = mutableListOf()
         private set
     var grantPermissionsError: Throwable? = null
@@ -183,6 +195,8 @@ open class FakePrivilegedService : RemoteService {
     /** 缓存帧要真 controller 才有；测试里没有可落盘的东西 */
     override fun saveCachedImage(path: String?): Boolean = false
 
+    override fun finishWebView(id: Long, success: Boolean) = Unit
+
     override fun getProcessExitRecords(packageName: String?, sinceMs: Long, maxNum: Int): String = "[]"
 
     override fun dumpSystemLog(sinceMs: Long, untilMs: Long, pid: Int, processPrefix: String?): String = ""
@@ -207,6 +221,51 @@ open class FakePrivilegedService : RemoteService {
     override fun dumpCrashLog(deadPid: Int, processName: String?, sinceMs: Long): String = crashLogDump
 
     override fun dumpAvcDenied(packageName: String?, pids: IntArray?): String = avcDeniedDump
+
+    val labFlagUpdates = mutableListOf<Set<String>>()
+    override fun setLabFlags(enabledIds: Array<out String>?) {
+        labFlagUpdates += enabledIds?.toSet().orEmpty()
+    }
+
+    val primaryScreenKeepOnCalls = mutableListOf<Boolean>()
+    override fun setPrimaryScreenKeepOn(enabled: Boolean) {
+        primaryScreenKeepOnCalls += enabled
+    }
+
+    var shutdownResult: Boolean = true
+    var shutdownCount: Int = 0
+        private set
+
+    override fun shutdown(): Boolean {
+        shutdownCount++
+        return shutdownResult
+    }
+
+    val runtimeLogs = mutableMapOf<String, ByteArray>()
+
+    override fun readRuntimeLogChunk(fileName: String?, offset: Long, maxBytes: Int): ByteArray {
+        val data = runtimeLogs[fileName] ?: return ByteArray(0)
+        if (offset >= data.size) return ByteArray(0)
+        return data.copyOfRange(offset.toInt(), minOf(data.size, offset.toInt() + maxBytes))
+    }
+
+    val previewHeldCalls = mutableListOf<Boolean>()
+
+    override fun setPreviewHeld(held: Boolean) {
+        previewHeldCalls += held
+    }
+
+    val sinceForceStop = mutableMapOf<String, Long>()
+
+    override fun millisSinceForceStop(packageName: String?): Long = sinceForceStop[packageName] ?: -1L
+
+    var syncScheduleDaemonResult: Boolean = true
+    val syncedSchedulePlans = mutableListOf<String?>()
+
+    override fun syncScheduleDaemon(plan: String?): Boolean {
+        syncedSchedulePlans += plan
+        return syncScheduleDaemonResult
+    }
 
     var flagTier: Int = -1
     var virtualDisplayStatus: VirtualDisplayStatus? = null
@@ -251,7 +310,9 @@ class FakePrivilegedServicePort(
     private val _state = MutableStateFlow(PrivilegedServiceState.Connected)
     override val serviceState: StateFlow<PrivilegedServiceState> = _state.asStateFlow()
 
+    /** 与生产实现一致：断开类状态发出之前后端已经清掉 */
     fun emit(state: PrivilegedServiceState) {
+        if (state == PrivilegedServiceState.Died || state == PrivilegedServiceState.Disconnected) currentBackend = null
         _state.value = state
     }
 

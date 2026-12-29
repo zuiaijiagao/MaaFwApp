@@ -28,14 +28,13 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.OndemandVideo
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
@@ -53,6 +52,7 @@ import androidx.compose.ui.input.pointer.positionChangedIgnoreConsumed
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntOffset
@@ -280,6 +280,15 @@ private val ScreenDotsEndInset = 16.dp
 @Composable
 internal fun FullscreenPreview(
     resolution: DisplayResolution,
+    canInjectInput: Boolean,
+    /** 变了就重查一次输入能力 */
+    inputCapabilityKey: Any,
+    dock: FloatingDock,
+    onDockChange: (FloatingDock) -> Unit,
+    onRefreshInputCapability: () -> Unit,
+    onPrepareTextInput: () -> Unit,
+    onSendText: (text: String, onResult: (Boolean) -> Unit) -> Unit,
+    onSendKey: (Int) -> Unit,
     onExit: () -> Unit,
     onTouch: (x: Int, y: Int, action: PreviewTouchAction, contact: Int) -> Unit,
     content: @Composable () -> Unit,
@@ -292,6 +301,14 @@ internal fun FullscreenPreview(
     onSelectScreen: ((Int) -> Unit)? = null,
 ) {
     val activity = LocalContext.current.findActivity()
+    var containerSize by remember { mutableStateOf(IntSize.Zero) }
+    var isInputBarVisible by remember { mutableStateOf(false) }
+    val cutout = currentCutoutSafeInsetsPx()
+
+    LaunchedEffect(inputCapabilityKey) { onRefreshInputCapability() }
+    LaunchedEffect(canInjectInput) {
+        if (!canInjectInput) isInputBarVisible = false
+    }
 
     DisposableEffect(activity) {
         val controller = activity?.window?.let {
@@ -312,12 +329,19 @@ internal fun FullscreenPreview(
         onDispose { if (original != null) activity.requestedOrientation = original }
     }
 
-    BackHandler(onBack = onExit)
+    BackHandler {
+        if (isInputBarVisible) {
+            isInputBarVisible = false
+        } else {
+            onExit()
+        }
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black),
+            .background(Color.Black)
+            .onSizeChanged { containerSize = it },
         contentAlignment = Alignment.Center,
     ) {
         Box(
@@ -327,6 +351,30 @@ internal fun FullscreenPreview(
             contentAlignment = Alignment.Center,
         ) {
             content()
+        }
+        FullscreenPreviewControls(
+            containerSize = containerSize,
+            cutout = cutout,
+            canInjectInput = canInjectInput,
+            isInputBarVisible = isInputBarVisible,
+            dock = dock,
+            onDockChange = onDockChange,
+            onExitFullscreen = onExit,
+            onToggleInputBar = {
+                val opening = !isInputBarVisible
+                isInputBarVisible = opening
+                if (opening) onPrepareTextInput()
+            },
+        )
+        if (isInputBarVisible) {
+            VirtualDisplayInputBar(
+                onSendText = onSendText,
+                onSendKey = onSendKey,
+                onDismiss = { isInputBarVisible = false },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(virtualDisplayInputBarPadding(cutout)),
+            )
         }
         if (onSwipeNext != null || onSwipePrev != null) {
             Box(
@@ -394,19 +442,7 @@ internal fun FullscreenPreview(
                 }
             }
         }
-        IconButton(
-            onClick = onExit,
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(MaaDesignTokens.Spacing.sm),
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.Close,
-                contentDescription = stringResource(R.string.tasks_preview_exit_fullscreen),
-                tint = Color.White,
-                modifier = Modifier.size(MaaDesignTokens.IconSize.md),
-            )
-        }
+
     }
 }
 

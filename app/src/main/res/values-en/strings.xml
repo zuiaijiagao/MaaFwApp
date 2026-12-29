@@ -45,6 +45,14 @@
     <string name="virtual_display_idle">Idle</string>
     <string name="virtual_display_ready">Ready</string>
     <string name="tasks_preview_exit_fullscreen">Exit fullscreen</string>
+    <string name="preview_controls_expand_cd">Expand preview controls</string>
+    <string name="preview_controls_collapse_cd">Collapse preview controls</string>
+    <string name="preview_input_toggle_cd">Text input</string>
+    <string name="preview_input_close_cd">Close input bar</string>
+    <string name="preview_input_placeholder">Type text to send</string>
+    <string name="preview_input_backspace_cd">Backspace</string>
+    <string name="preview_input_enter_cd">Enter</string>
+    <string name="preview_input_send_cd">Send</string>
     <string name="tasks_remove">Remove</string>
     <string name="tasks_drag_reorder">Drag to reorder</string>
     <string name="tasks_rename">Rename</string>
@@ -285,6 +293,10 @@
     <string name="text_input_no_focused_input">No focused input box was found, so the text was not written. Tap the input box before typing.</string>
     <string name="text_input_foreign_package">The focused input box does not belong to the target app %1$s; the text was not written to avoid typing into another app.</string>
     <string name="text_input_action_failed">The input box rejected the accessibility write; the text was not written.</string>
+    <string name="text_input_no_display">The background virtual display is unavailable or lacks independent focus.</string>
+    <string name="text_input_key_failed">Failed to send key event; make sure the input box is focused.</string>
+    <string name="text_input_too_long">Text is too long to send at once; split it into shorter chunks.</string>
+    <string name="text_input_ipc_failed">Privileged service is not connected; cannot send text.</string>
     <string name="overlay_tab_tasks">Tasks</string>
     <string name="overlay_tab_log">Log</string>
     <string name="overlay_hide">Hide</string>
@@ -339,6 +351,7 @@
     <string name="schedule_exact_alarm_settings">Exact alarm settings</string>
     <string name="schedule_health_title">Scheduling check</string>
     <string name="schedule_health_fix">Fix</string>
+    <string name="schedule_health_view">View</string>
     <string name="schedule_health_backend">%1$s not authorized</string>
     <string name="schedule_health_backend_desc">Waking, unlocking, launching and running a scheduled task all depend on it; grant access first</string>
     <string name="schedule_health_backend_not_running">%1$s is not running</string>
@@ -352,6 +365,10 @@
     <string name="schedule_health_overlay_desc">The screen saver is on in background mode and needs the overlay permission to show</string>
     <string name="schedule_health_wake_credential">Unlock credential not set</string>
     <string name="schedule_health_wake_credential_desc">The device has a secure lock screen that the No password option cannot open, so the run is skipped. Record an unlock gesture or enter a PIN under Wake unlock in the schedule tab\'s top bar</string>
+    <string name="schedule_health_wake_daemon">Schedule wake daemon is off</string>
+    <string name="schedule_health_wake_daemon_desc">This system tends to freeze background apps, so scheduled tasks may be missed. Turning it on is recommended</string>
+    <string name="schedule_wake_daemon_dialog_message">A separate process re-triggers scheduled tasks when the app is frozen or killed.\n\nAfter a reboot or turning off debugging, open the app and reconnect the service to resume it. This feature is still experimental and can be turned off anytime in Settings - Labs.</string>
+    <string name="schedule_wake_daemon_enable">Turn on</string>
     <string name="schedule_go_to_settings">Go to settings</string>
     <string name="schedule_oem_hint_miui">HyperOS / MIUI:\n1. App info → Battery usage → \"No restrictions\", enable \"Autostart\"\n2. Security → Battery settings → Clear cache when locked → \"Never\"</string>
     <string name="schedule_oem_hint_huawei">HarmonyOS / EMUI:\n1. App launch → turn off \"Manage automatically\", enable Auto-launch, Secondary launch &amp; Run in background\n2. Plug in a charger or enable Accessibility for long screen-off runs</string>
@@ -525,7 +542,7 @@
     <string name="common_with_detail">%1$s: %2$s</string>
     <string name="schedule_missed_many">%1$d scheduled runs did not happen; the latest: %2$s</string>
     <string name="notification_shizuku_down_after_boot">Shizuku has to be started again after a reboot, or scheduled tasks cannot run</string>
-    <string name="notification_shizuku_down_stopped">Shizuku has stopped; scheduled tasks cannot run until it is started again</string>
+    <string name="notification_shizuku_down_stopped">Shizuku has stopped. A connected privileged service can keep running. Start Shizuku before reconnecting</string>
     <string name="msg_bind_service_failed">Could not connect to the privileged process: %1$s</string>
     <string name="msg_no_executable_tasks">No tasks available to run</string>
     <string name="msg_template_not_found">Template \"%1$s\" does not exist</string>
@@ -538,9 +555,19 @@
     <string name="precheck_smart_resolution_enabled">System “Smart resolution” is enabled, which breaks recognition in background mode. Please turn it off in the system display settings first. Start anyway?</string>
     <string name="precheck_eye_protection_enabled">Eye comfort / night mode is enabled, which may affect color recognition accuracy. Start anyway?</string>
     <string name="precheck_start_anyway">Start anyway</string>
+    <string name="precheck_enable_adb_input_with_root">Enable with root</string>
+    <string name="precheck_enable_adb_input_failed">Could not enable it with root. Turn on “USB debugging (Security settings)” in Developer options yourself</string>
     <string name="msg_hook_timeout">Run environment setup timed out: %1$s</string>
     <string name="msg_hook_failed">Run environment setup failed: %1$s</string>
     <string name="msg_cannot_stop">Cannot stop: %1$s</string>
+
+    <!-- Web action messages -->
+    <string name="web_action_foreground">Return to the app and run the task again to open the web page.</string>
+    <string name="web_action_update">Enable or update Android System WebView and try again.</string>
+    <string name="web_action_crashed">The web page stopped unexpectedly. Run the task again.</string>
+    <string name="web_action_open_failed">Cannot open the web page. Check the task settings and project resources.</string>
+    <string name="web_action_save_failed">Cannot save the web result. Check available storage and write permissions.</string>
+    <string name="web_action_leave">Leave this page? Unsaved content will be lost</string>
 
     <!-- Runner reject/failure reasons: reason is now UiText, no longer interpolated as %s -->
     <string name="msg_fail_default">Run failed</string>
@@ -549,14 +576,15 @@
     <string name="msg_prepare_capture_not_started">Main display capture not started</string>
     <string name="msg_prepare_display_not_started">Virtual display not started</string>
     <string name="msg_prepare_resource">Failed to load resources</string>
+    <string name="msg_prepare_resource_option">Failed to configure the inference backend</string>
     <string name="msg_prepare_controller">Controller connection failed</string>
     <string name="msg_prepare_tasker">Failed to initialize the task executor</string>
     <string name="msg_prepare_agent_sinks">Failed to register agent events</string>
     <string name="msg_fail_agent_launch">Agent failed to start: %1$s</string>
     <string name="msg_fail_agent_launch_any">Agent failed to start</string>
-    <string name="msg_fail_debug_hint">%1$s. Turn on Debug mode in Settings and try again to record the cause</string>
+    <string name="msg_fail_debug_hint">%1$s. The cause is in the logs, which you can export from Settings; retry with Debug mode on to record more detail</string>
     <string name="msg_fail_privileged_exited">Privileged process exited</string>
-    <string name="service_died_shizuku_stopped">Shizuku has stopped (often because wireless debugging was turned off). Start Shizuku again</string>
+    <string name="service_died_shizuku_stopped">The privileged process exited and Shizuku has also stopped. Start Shizuku before reconnecting</string>
     <string name="msg_fail_privileged_stuck">Privileged process stopped responding and was restarted. Start again</string>
     <string name="msg_fail_privileged_reported_finished">Privileged process reported the run already finished</string>
     <string name="msg_reject_already_running">A run is already in progress</string>
@@ -714,6 +742,8 @@
     <string name="run_log_task_skipped">Skipped task "%1$s": %2$s</string>
     <string name="run_log_adb_input_restricted">“USB debugging (Security settings)” is off, so the system blocks touch input. Turn it on in Developer options (restart the phone if it does not take effect)</string>
     <string name="run_log_virtual_display_compat">This system lacks the permissions a background virtual display needs, so it was created in compatibility mode: tasks pause while the screen is off or locked, and the main screen may lose input focus during the run</string>
+    <string name="run_log_vdm_without_focus">This system does not allow the virtual display to have its own input focus: the main screen may lose input focus during the run. Turning the screen off or locking it does not affect tasks</string>
+    <string name="run_log_vdm_keyguard_bound">This system does not let the virtual display stay unlocked: tasks pause once the device is locked</string>
     <string name="run_log_virtual_display_group0">The virtual display could not obtain an independent display group (landed in main group 0): tasks will pause while the screen is off or locked. Keep the screen awake or use hardware screen-off during runs</string>
     <string name="run_log_smart_resolution_enabled">System “Smart resolution” is enabled, which breaks recognition in background mode. Please turn it off manually in the system display settings</string>
     <string name="run_log_eye_protection_enabled">Eye comfort / night mode is active (%1$s), which may affect normal image recognition. Please turn it off manually</string>
@@ -778,6 +808,7 @@
     <string name="config_import_unreadable">Couldn\'t read the file</string>
     <string name="close_target_confirm_title">Close the target app?</string>
     <string name="tasks_run_from_here">Run from here</string>
+    <string name="tasks_run_only_this">Run only this</string>
     <string name="run_log_screen_power_off">Screen power turned off; press the power button to light it</string>
     <string name="run_log_screen_power_off_failed">Could not turn off screen power; the screen stays on for this run</string>
     <string name="run_log_screen_power_off_skipped_awake">The device was in use at the start; screen power left on</string>
@@ -1208,4 +1239,36 @@
     <string name="settings_multi_instance_connecting">Connecting</string>
     <string name="settings_multi_instance_broken">Disconnected</string>
     <string name="settings_multi_instance_idle">Not started</string>
+    <string name="search_keywords_lab">lab labs experimental compatibility fix dim proximity shutdown daemon</string>
+
+    <!-- Labs (experimental features) -->
+    <string name="settings_section_lab">Labs</string>
+    <string name="settings_lab_title">Experimental features</string>
+    <string name="settings_lab_desc">Try experimental features and compatibility fixes under evaluation</string>
+    <string name="settings_lab_enabled_count">%1$d enabled</string>
+    <string name="settings_lab_disclaimer">These are new features and device compatibility fixes still under evaluation, and may be unstable. Turn them on as needed, and turn them off first if anything goes wrong.</string>
+    <string name="settings_lab_reset_all">Turn off all</string>
+    <string name="settings_lab_reset_done">All lab features turned off</string>
+    <string name="settings_lab_not_applicable">Not applicable to this device</string>
+    <string name="lab_hyperos_dim_keep_alive_title">HyperOS: Prevent primary screen dimming in background</string>
+    <string name="lab_hyperos_dim_keep_alive_desc">Fixes taps failing after the primary screen dims about 3 minutes into a run with the software screen saver on Xiaomi devices</string>
+    <string name="lab_magicos_skip_proximity_wnd_title">MagicOS / EMUI: Skip accidental-touch overlay on wake</string>
+    <string name="lab_magicos_skip_proximity_wnd_desc">Temporarily turns off Honor / Huawei accidental-touch protection during wake-up and unlock, then restores it</string>
+    <string name="lab_shutdown_on_task_end_title">Enable \"Shut down after tasks\"</string>
+    <string name="lab_shutdown_on_task_end_desc">Once enabled, choose Once or Always in background quick options. When tasks end on their own, the device shuts down after a 60-second countdown. Cancel it from the notification, or set the quick option back to Never. Stopping manually, disconnecting the service or a run that fails to start never shuts down, and neither does a run while notifications are off</string>
+    <string name="lab_schedule_wake_daemon_title">Schedule wake daemon</string>
+    <string name="lab_schedule_wake_daemon_desc">Improves scheduled task reliability when the app is frozen or killed in the background, reducing missed triggers (reconnect the service to resume after a reboot or turning off debugging)</string>
+
+    <!-- Labs: Shut down after tasks -->
+    <string name="quick_setting_shutdown_on_end">Shut down after tasks</string>
+    <string name="quick_setting_shutdown_off">Never</string>
+    <string name="quick_setting_shutdown_once">Once</string>
+    <string name="quick_setting_shutdown_always">Always</string>
+    <string name="shutdown_channel_name">Shutdown countdown</string>
+    <string name="shutdown_channel_desc">Countdown before shutting down after tasks end</string>
+    <string name="shutdown_countdown_title">Shutting down soon</string>
+    <string name="shutdown_countdown_text">Tasks finished. The device shuts down when the countdown ends. Swiping this notification away also cancels it</string>
+    <string name="shutdown_cancel">Cancel shutdown</string>
+    <string name="shutdown_failed_title">Shutdown failed</string>
+    <string name="shutdown_failed_text">The Shizuku / Root service is unavailable, or the system rejected the shutdown request</string>
 </resources>

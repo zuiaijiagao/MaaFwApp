@@ -72,7 +72,8 @@ internal const val EXTERNAL_FILES_REPAIR_REMOVABLE_SINCE = "0.5.0"
  * 旧版 Android 14+ 留 root 时特权进程与 agent child 以 uid 0 写过 pi/debug/、log/；
  * 降到 shell 后既不能改成 2000（App 自己会丢读写删权限），也不能走 /storage/emulated（root 模式的
  * Shizuku 已在 init 命名空间，FUSE 会拦 chown），所以优先走底层 /data/media 并补组写位。
- * 仅在确实以 uid 0 且目标目录存在并跑完修复后回显 [EXTERNAL_FILES_REPAIRED_MARKER]，由 App 侧据此落一次性标记
+ * 单个条目失败不拖累其余：权限没补上的不 chown，留在 uid 0 等下次 root 拉起再修。
+ * 仅在确实以 uid 0 且目标目录存在、复查已无 uid 0 条目时回显 [EXTERNAL_FILES_REPAIRED_MARKER]，由 App 侧据此落一次性标记
  */
 internal fun externalFilesRepairCommand(externalFilesDir: String, packageName: String, appUid: Int): String {
     val mediaDir = "/data/media/${userIdOf(appUid)}/Android/data/$packageName/files"
@@ -81,11 +82,13 @@ internal fun externalFilesRepairCommand(externalFilesDir: String, packageName: S
         $$"[ -d \"$d\" ] && { " +
         $$"g=$(stat -c %g \"$d\" 2>/dev/null); case \"$g\" in \"\"|0) g=1078 ;; esac; " +
         $$"find \"$d\" -user 0 ! -type l -exec chmod ug+rwX {} + 2>/dev/null; " +
-        $$"find \"$d\" -user 0 -exec chown -h \"$$appUid:$g\" {} + 2>/dev/null; " +
+        $$"find \"$d\" -user 0 \\( -type l -o -type d -perm -770 -o ! -type d -perm -660 \\) " +
+        $$"-exec chown -h \"$$appUid:$g\" {} + 2>/dev/null; " +
+        $$"r=$(find \"$d\" -user 0 2>/dev/null) && [ -z \"$r\" ] && " +
         $$"echo $$EXTERNAL_FILES_REPAIRED_MARKER; }; }"
 }
 
-/** SIGTERM 触发服务进程 shutdown hook 优雅清理 */
+/** ART 收到 SIGTERM 直接退出，不跑 shutdown hook；留下的副作用由 launcher 父进程按恢复日志撤 */
 internal fun killByNameCommand(processName: String): String =
     "kill $(pidof ${shellQuote(processName)}) 2>/dev/null"
 

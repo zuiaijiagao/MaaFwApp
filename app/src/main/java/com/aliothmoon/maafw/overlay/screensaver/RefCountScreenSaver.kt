@@ -48,4 +48,9 @@ class RefCountScreenSaver(private val delegate: RunScreenSaver) : RunScreenSaver
             delegate.hide()
         }
     }
+
+    /** 临时抬起不参与引用计数：盖着的仍是同一份遮罩，恢复后计数照旧 */
+    override suspend fun lift() = mutex.withLock { delegate.lift() }
+
+    override suspend fun restore() = mutex.withLock { delegate.restore() }
 }

@@ -2,6 +2,8 @@ package com.aliothmoon.maafw.ui
 
 import android.content.Intent
 import android.net.Uri
+import androidx.lifecycle.compose.LifecycleStartEffect
+import com.aliothmoon.maafw.ui.tasks.FloatingDock
 import timber.log.Timber
 import com.aliothmoon.maafw.settings.search.SettingLocation
 import com.aliothmoon.maafw.settings.search.SettingSearchNavigator
@@ -130,6 +132,7 @@ import com.aliothmoon.maafw.ui.components.MaaPromptDialog
 import com.aliothmoon.maafw.ui.components.PiInstallDialog
 import com.aliothmoon.maafw.ui.components.ShizukuReadinessDialog
 import com.aliothmoon.maafw.ui.components.UpdatePromptDialog
+import com.aliothmoon.maafw.ui.components.WebViewActionDialog
 import com.aliothmoon.maafw.ui.components.clearFocusOnBlankTap
 import com.aliothmoon.maafw.ui.home.HomeScreen
 import com.aliothmoon.maafw.ui.logs.AppLogDetailScreen
@@ -148,6 +151,7 @@ import com.aliothmoon.maafw.ui.schedule.ScheduleWakeUnlockScreen
 import com.aliothmoon.maafw.ui.schedule.ScheduleAppBlacklistScreen
 import com.aliothmoon.maafw.ui.settings.ConfigBackupAction
 import com.aliothmoon.maafw.ui.settings.ConfigBackupController
+import com.aliothmoon.maafw.ui.settings.LabSettingsScreen
 import com.aliothmoon.maafw.ui.settings.SettingsScreen
 import com.aliothmoon.maafw.ui.tasks.FullscreenPreview
 import com.aliothmoon.maafw.ui.tasks.TasksScreen
@@ -302,6 +306,12 @@ fun AppRoot(
             viewModel.onIntent(SessionIntent.SetPreviewPipMode(isInPip))
             if (isInPip) previewFullscreen = false
         }
+        LifecycleStartEffect(Unit) {
+            viewModel.onIntent(SessionIntent.SetPreviewHeld(true))
+            onStopOrDispose { viewModel.onIntent(SessionIntent.SetPreviewHeld(false)) }
+        }
+        // 放在全屏宿主外面：进出全屏不丢拉手的位置
+        var previewDock by remember { mutableStateOf(FloatingDock()) }
         val previewContent = state.previewResolution?.let { resolution ->
             rememberMovablePreview(
                 resolution = resolution,
@@ -323,7 +333,7 @@ fun AppRoot(
                 },
                 onSurfaceDestroyed = {
                     previewSurfaceReady = false
-                    viewModel.onIntent(SessionIntent.DetachPreviewSurface)
+                    viewModel.onIntent(SessionIntent.DetachPreviewSurface())
                 },
             )
         }
@@ -368,6 +378,7 @@ fun AppRoot(
                 ScheduleHealthIssue.EXACT_ALARM ->
                     scheduleViewModel.onIntent(ScheduleIntent.RequestExactAlarmPermission)
                 ScheduleHealthIssue.WAKE_CREDENTIAL -> openWakeUnlock()
+                ScheduleHealthIssue.WAKE_DAEMON -> Unit
             }
         }
 
@@ -441,6 +452,8 @@ fun AppRoot(
             scheduleLifecycleOwner.lifecycle.addObserver(observer)
             onDispose { scheduleLifecycleOwner.lifecycle.removeObserver(observer) }
         }
+
+        WebViewActionDialog(isInPip)
 
         // 未装/未启动/未授权时的引导；needsGuidance 为 false 时自身不渲染
         ShizukuReadinessDialog(
@@ -655,6 +668,7 @@ fun AppRoot(
                         onOpenAppLog = { navController.navigate(Routes.APP_LOG) },
                         onOpenNotificationSettings = { navController.navigate(Routes.NOTIFICATION_SETTINGS) },
                         onOpenWallpaper = { navController.navigate(Routes.WALLPAPER) },
+                        onOpenLab = { navController.navigate(Routes.LAB) },
                         onExportLogs = { exportSheetVisible = true },
                         onConfigBackup = { configBackupAction = it },
                         onOpenSearchResult = { entry ->
@@ -783,6 +797,9 @@ fun AppRoot(
                 subPage(Routes.WALLPAPER) {
                     WallpaperScreen(onBack = { navController.popBackStack() })
                 }
+                subPage(Routes.LAB) {
+                    LabSettingsScreen(onBack = { navController.popBackStack() })
+                }
                 subPage(
                     route = Routes.APP_LOG_DETAIL,
                     arguments = listOf(
@@ -826,8 +843,26 @@ fun AppRoot(
         // 挂在 Scaffold 之外，才盖得住底部 tab 栏与系统栏
         val fullscreenResolution = state.previewResolution
         if (previewFullscreen && previewContent != null && fullscreenResolution != null) {
+            val canInjectInput by viewModel.previewCanInjectInput.collectAsStateWithLifecycle()
             FullscreenPreview(
                 resolution = fullscreenResolution,
+                canInjectInput = canInjectInput,
+                // 虚拟屏可能在全屏期间才建好（启动过程中点进来、定时到点建屏）
+                inputCapabilityKey = listOf(state.runner.phase, state.watchdogState),
+                dock = previewDock,
+                onDockChange = { previewDock = it },
+                onRefreshInputCapability = {
+                    viewModel.onIntent(SessionIntent.RefreshPreviewInputCapability)
+                },
+                onPrepareTextInput = {
+                    viewModel.onIntent(SessionIntent.PreparePreviewTextInput)
+                },
+                onSendText = { text, onResult ->
+                    viewModel.onIntent(SessionIntent.PreviewInjectText(text, onResult))
+                },
+                onSendKey = { keyCode ->
+                    viewModel.onIntent(SessionIntent.PreviewSendKey(keyCode))
+                },
                 onExit = { previewFullscreen = false },
                 // 左带横滑/竖滑切相邻一块，中间没在跑的屏跳过
                 onSwipeNext = if (state.multiInstanceEnabled) viewModel::stepScreenNext else null,
@@ -856,20 +891,38 @@ fun AppRoot(
 
         // 与其它提示弹窗同形态：带标题与图标，正文 bodyLarge
         confirmStartDialog?.let { confirm ->
+            val startAnywayText = stringResource(R.string.precheck_start_anyway)
+            val startAnyway = {
+                confirmStartDialog = null
+                viewModel.onIntent(
+                    SessionIntent.Start(
+                        acknowledged = confirm.acknowledged,
+                        range = confirm.range,
+                    ),
+                )
+            }
             MaaPromptDialog(
                 title = stringResource(R.string.precheck_confirm_title),
                 message = confirm.prompt.asString(),
                 icon = Icons.Outlined.WarningAmber,
-                confirmText = stringResource(R.string.precheck_start_anyway),
-                onConfirm = {
-                    confirmStartDialog = null
-                    viewModel.onIntent(
-                        SessionIntent.Start(
-                            acknowledged = confirm.acknowledged,
-                            startFromInstanceId = confirm.startFromInstanceId,
-                        ),
-                    )
+                // 能当场修的把修复放主按钮，「仍然启动」退到中间
+                confirmText = if (confirm.canEnableAdbInput) {
+                    stringResource(R.string.precheck_enable_adb_input_with_root)
+                } else {
+                    startAnywayText
                 },
+                onConfirm = if (confirm.canEnableAdbInput) {
+                    {
+                        confirmStartDialog = null
+                        viewModel.onIntent(
+                            SessionIntent.EnableAdbInputAndStart(confirm.acknowledged, confirm.range),
+                        )
+                    }
+                } else {
+                    startAnyway
+                },
+                neutralText = startAnywayText.takeIf { confirm.canEnableAdbInput },
+                onNeutralClick = startAnyway,
                 dismissText = stringResource(R.string.dialog_cancel),
                 onDismissRequest = { confirmStartDialog = null },
                 dismissOnOutsideClick = true,

@@ -1,6 +1,7 @@
 package com.aliothmoon.maafw.privileged
 
 import android.content.Context
+import android.os.Process
 import android.util.Log
 import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.RemoteService
@@ -10,6 +11,7 @@ import com.aliothmoon.maafw.log.LogCatalog
 import com.aliothmoon.maafw.log.NativeLogLib
 import com.aliothmoon.maafw.remote.RemoteRuntimePaths
 import com.aliothmoon.maafw.root.RootServiceBootstrapRegistry
+import com.aliothmoon.maafw.root.userIdOf
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -75,6 +77,9 @@ object RemoteServiceManager : PrivilegedServicePort {
     @Volatile
     private var backendProviderRef: (() -> RemoteBackend)? = null
 
+    @Volatile
+    private var remoteLabFlagsProviderRef: (() -> Set<String>)? = null
+
     override val activeSlot: StateFlow<Int> get() = slots.activeSlot
 
     override val serviceState: StateFlow<PrivilegedServiceState> get() = active().serviceState
@@ -84,13 +89,16 @@ object RemoteServiceManager : PrivilegedServicePort {
     fun initialize(
         context: Context,
         backendProvider: () -> RemoteBackend,
+        autoConnect: AutoConnectGate,
         debugModeProvider: () -> Boolean = { false },
+        remoteLabFlagsProvider: () -> Set<String> = { emptySet() },
     ) {
         appContextRef = context.applicationContext
         backendProviderRef = backendProvider
+        remoteLabFlagsProviderRef = remoteLabFlagsProvider
         ServiceBootLogger.init()
         ShizukuManager.initSui(context.packageName)
-        RemoteAccessCoordinator.initialize(backendProvider)
+        RemoteAccessCoordinator.initialize(backendProvider, autoConnect)
         initializeConnectors(context)
         // 提权进程是 shell 域，写不了 App 内部文件，日志环直接放外置 debug/logcat/remote
         val remoteLogDir = File(AppPaths.DEBUG_DIR, LogCatalog.REMOTE.dir)
@@ -105,6 +113,7 @@ object RemoteServiceManager : PrivilegedServicePort {
                 )
             }.onFailure { Timber.w(it, "open remote log ring fds failed") }.getOrNull()
         }
+        RootServiceBootstrapRegistry.setRemoteLogLevelProvider { if (debugModeProvider()) Log.VERBOSE else Log.WARN }
     }
 
     /** 连接器随每路端口自建，这里只保证登记处先于任何 bind 存在 */
@@ -113,19 +122,29 @@ object RemoteServiceManager : PrivilegedServicePort {
         SlotRegistryHolder.ensure(context)
     }
 
-    /** 特权服务未连上时，通过当前后端 spawner 兜底回捞最近一次启动日志尾部 */
-    fun readActiveLaunchLogTailFallback(maxBytes: Int = 65_536): Pair<String, String>? = runCatching {
-        val backend = backendProviderRef?.invoke() ?: return@runCatching null
-        val pkg = appContextRef?.packageName ?: return@runCatching null
+    /** 每槽连上时都把实验开关送达一次；送达失败不影响连接，后续 [LabRemoteSync] 会补 */
+    internal fun pushLabFlags(service: RemoteService) {
+        val provider = remoteLabFlagsProviderRef ?: return
+        runCatching { service.setLabFlags(provider().toTypedArray()) }
+            .onFailure { Timber.w(it, "handshake setLabFlags failed") }
+    }
+
+    /** 特权服务没连上时经当前后端的 spawner 读暂存目录里的日志尾部，刚崩完来导日志多半是这个状态 */
+    fun readRuntimeLogTailsFallback(extraNames: List<String>, maxBytes: Int = 65_536): Map<String, String> = runCatching {
+        val backend = backendProviderRef?.invoke() ?: return@runCatching emptyMap()
+        val pkg = appContextRef?.packageName ?: return@runCatching emptyMap()
         val spawner = when (backend) {
             RemoteBackend.SHIZUKU -> ShizukuSpawner
             RemoteBackend.ROOT -> SuSpawner
         }
-        val fileName = RemoteRuntimePaths.launchLogName(backend)
-        val file = RemoteRuntimePaths.bootLogFile(fileName, pkg)
-        val tail = spawner.readFileTail(file.path, maxBytes) ?: return@runCatching null
-        fileName to tail
-    }.getOrNull()
+        val userId = userIdOf(Process.myUid())
+        buildMap {
+            for (name in listOf(RemoteRuntimePaths.launchLogName(backend)) + extraNames) {
+                val file = RemoteRuntimePaths.bootLogFile(name, pkg, userId)
+                spawner.readFileTail(file.path, maxBytes)?.let { put(name, it) }
+            }
+        }
+    }.getOrDefault(emptyMap())
 
     private fun active(): PrivilegedServicePort = slots.activePort()
 
@@ -161,6 +180,7 @@ object RemoteServiceManager : PrivilegedServicePort {
 
     override suspend fun connect(): ServiceConnectResult = active().connect()
 
+    // 线程栈只进 service_bind_debug.log，不发 PI 作者的 Sentry。调用方走了就没人要这个结论，判卡时已经记过
     override suspend fun <R> callOrRestart(
         service: RemoteService,
         call: String,

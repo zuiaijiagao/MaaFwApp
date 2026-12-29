@@ -2,11 +2,16 @@ package com.aliothmoon.maafw.di
 
 import android.app.ActivityManager
 import android.app.KeyguardManager
+import android.os.Build
+import android.os.SystemClock
 import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.config.UserConfigurationStore
 import com.aliothmoon.maafw.config.passwordPlaintexts
 import com.aliothmoon.maafw.constant.VirtualDisplayStatus
+import com.aliothmoon.maafw.domain.LabFeatures
+import com.aliothmoon.maafw.domain.ShutdownOnTaskEnd
 import com.aliothmoon.maafw.i18n.LocalizedTextRenderer
+import com.aliothmoon.maafw.notification.ExternalNotificationService
 import com.aliothmoon.maafw.overlay.OverlayController
 import com.aliothmoon.maafw.overlay.screensaver.ScreenSaverOverlayManager
 import com.aliothmoon.maafw.runner.AppBlacklist
@@ -19,6 +24,8 @@ import com.aliothmoon.maafw.runner.CloseTargetAppHook
 import com.aliothmoon.maafw.runner.CollapseAfterRunHook
 import com.aliothmoon.maafw.runner.CompletionScreenshotHook
 import com.aliothmoon.maafw.runner.CountdownHook
+import com.aliothmoon.maafw.runner.DeviceShutdown
+import com.aliothmoon.maafw.runner.DeviceShutdownHook
 import com.aliothmoon.maafw.runner.DisplayHazardNoticeHook
 import com.aliothmoon.maafw.runner.DisplayHazardPrecheck
 import com.aliothmoon.maafw.runner.DisplayHazardProbe
@@ -55,17 +62,21 @@ import com.aliothmoon.maafw.runner.ScreenPowerOffHook
 import com.aliothmoon.maafw.runner.ScreenSaverHook
 import com.aliothmoon.maafw.runner.SessionLogHook
 import com.aliothmoon.maafw.runner.SystemDisplayHazardProbe
+import com.aliothmoon.maafw.schedule.ScheduleWakeLock
 import com.aliothmoon.maafw.schedule.UnlockGestureStore
 import com.aliothmoon.maafw.privileged.PermissionGateway
 import com.aliothmoon.maafw.privileged.PrivilegedServicePort
 import com.aliothmoon.maafw.runner.WakeUnlockHook
+import com.aliothmoon.maafw.runner.WebViewHost
 import com.aliothmoon.maafw.runner.WatchdogNoticeHook
 import com.aliothmoon.maafw.service.AccessibilityTextInputSink
 import com.aliothmoon.maafw.service.ForegroundRunKeepAlive
 import com.aliothmoon.maafw.service.RunWakeLock
 import com.aliothmoon.maafw.settings.AppSettingsManager
+import com.aliothmoon.maafw.settings.LabSettingsManager
 import com.aliothmoon.maafw.util.LauncherApps
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import org.koin.android.ext.koin.androidContext
@@ -75,6 +86,7 @@ import org.koin.dsl.module
 val runnerModule = module {
     // 多开总控：每块虚拟屏各一套运行件，按点击顺序间隔 1 秒启动，跑完即断
     single { MultiRunCoordinator(get(named<AppCoroutineScope>())) }
+    single { WebViewHost(androidContext(), get(), { get<RunScreenSaver>() }, get(named<AppCoroutineScope>())) }
 
     // StubRunnerPort 保留给测试与 Preview，不再进 DI
     single<RunnerPort> {
@@ -85,13 +97,16 @@ val runnerModule = module {
             nativeLibraryDir = context.applicationInfo.nativeLibraryDir,
             runMode = get<AppSettingsManager>().runMode::value,
             resolutionPreset = get<AppSettingsManager>().resolutionPreset::value,
-            virtualDisplayBackend = get<AppSettingsManager>().virtualDisplayBackend::value,
+            virtualDisplayBackend = {
+                get<AppSettingsManager>().virtualDisplayBackend.value.effectiveOn(Build.VERSION.SDK_INT)
+            },
             debugMode = get<AppSettingsManager>().debugMode::value,
             saveOnError = get<AppSettingsManager>().saveOnError::value,
             scope = get(named<AppCoroutineScope>()),
             servicePort = get(),
             accessPort = get(),
             textInputSink = { get<AccessibilityTextInputSink>() },
+            webViewHost = get(),
             packageName = context.packageName,
             appUid = context.applicationInfo.uid,
             // 进程级这套跟着「当前屏」，用哨兵键与 0 号屏那套分开登记
@@ -162,6 +177,7 @@ val runnerModule = module {
             scope = get(named<AppCoroutineScope>()),
             servicePort = get(),
             touchPreviewEnabled = get<AppSettingsManager>().touchPreviewEnabled,
+            textInputSink = { get<AccessibilityTextInputSink>() },
         )
     }
 
@@ -176,11 +192,45 @@ val runnerModule = module {
             object : RunScreenSaver {
                 override suspend fun show(): ScreenSaverShow = manager.show()
                 override suspend fun hide() = manager.hide()
+                override suspend fun lift() = manager.lift()
+                override suspend fun restore() = manager.restore()
             },
         )
     }
 
     single<DisplayHazardProbe> { SystemDisplayHazardProbe(androidContext(), get()) }
+
+    single {
+        val context = androidContext()
+        val settings = get<AppSettingsManager>()
+        val lab = get<LabSettingsManager>()
+        val servicePort = get<PrivilegedServicePort>()
+        val external = get<ExternalNotificationService>()
+        val effectiveMode = { enabled: Set<String>, mode: ShutdownOnTaskEnd ->
+            if (LabFeatures.SHUTDOWN_ON_TASK_END in enabled) mode else ShutdownOnTaskEnd.OFF
+        }
+        DeviceShutdown(
+            acquireWakeLock = { timeoutMs ->
+                val wl = ScheduleWakeLock.acquire(context, timeoutMs)
+                ({ ScheduleWakeLock.release(wl) })
+            },
+            runnerState = get<RunnerPort>().state,
+            hasWaitersFlow = get<RunLauncher>().hasWaitersFlow,
+            withShutdownGuard = { block -> get<RunLauncher>().withShutdownGuard(block) },
+            awaitPendingNotifications = external::awaitPendingSends,
+            requestRemoteShutdown = { canProceed ->
+                servicePort.useService { service ->
+                    if (canProceed() && lab.isEnabled(LabFeatures.SHUTDOWN_ON_TASK_END)) service.shutdown() else null
+                }
+            },
+            notice = get(),
+            mode = { effectiveMode(lab.enabledIds.value, settings.shutdownOnTaskEnd.value) },
+            modeChanges = combine(lab.enabledIds, settings.shutdownOnTaskEnd, effectiveMode),
+            setMode = settings::setShutdownOnTaskEnd,
+            scope = get(named<AppCoroutineScope>()),
+            elapsedRealtimeMs = SystemClock::elapsedRealtime,
+        )
+    }
 
     single {
         val keyguardLocked = {
@@ -204,6 +254,8 @@ val runnerModule = module {
                 DisplayHazardPrecheck(get()),
             ),
             hooks = listOf(
+                // 调用时才取：DeviceShutdown 依赖 RunLauncher.hasWaitersFlow，构造期取会成环
+                DeviceShutdownHook { get<DeviceShutdown>() },
                 CollapseAfterRunHook(
                     servicePort = get(),
                     // 调用时才取：此刻 RunLauncher 还在构造
@@ -213,6 +265,9 @@ val runnerModule = module {
                             androidContext().getSystemService(ActivityManager::class.java)
                                 ?.appTasks?.forEach { it.finishAndRemoveTask() }
                         }
+                    },
+                    willShutdown = { reason, stoppedAtLimit, mode ->
+                        get<DeviceShutdown>().armedFor(reason, stoppedAtLimit, mode)
                     },
                 ),
                 SessionLogHook(get()),

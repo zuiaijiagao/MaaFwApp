@@ -19,6 +19,7 @@ class DeviceInfoTextTest {
         assertTrue("Version     : 1.2.3 (45) debug" in text.lines())
         assertTrue("MaaFwApp    : 0.9.2-alpha.7" in text.lines())
         assertTrue("Framework   : v5.12.3" in text.lines())
+        assertTrue("Inference   : ncnn" in text.lines())
         assertTrue("Device      : Google Pixel" in text.lines())
         assertTrue("Android     : 16 (API 36)" in text.lines())
         assertTrue("Screen      : 1920 x 1080 @ 120Hz (density 480dpi)" in text.lines())
@@ -28,6 +29,14 @@ class DeviceInfoTextTest {
         assertTrue("Internal    : 12.0 GB usable / 64.0 GB total (/data/files)" in text.lines())
         assertTrue("Exact Alarm : allowed" in text.lines())
         assertTrue("SELinux     : enforcing" in text.lines())
+        assertTrue("Lab Flags   : none" in text.lines())
+    }
+
+    @Test
+    fun `renders enabled lab flags row`() {
+        val text = DeviceInfoText.render(info(labFlags = "hyperos_dim_keep_alive, schedule_wake_daemon"))
+
+        assertTrue("Lab Flags   : hyperos_dim_keep_alive, schedule_wake_daemon" in text.lines())
     }
 
     @Test
@@ -51,6 +60,8 @@ class DeviceInfoTextTest {
         memory: String = "8.0 GB total, 1.5 GB free",
         selinux: String = "enforcing",
         frameworkVersion: String = "v5.12.3",
+        labFlags: String = "none",
+        inferenceBackend: String = "ncnn",
     ) = DeviceInfo(
         exportTime = ZonedDateTime.of(2026, 8, 26, 10, 30, 0, 0, ZoneId.of("+08:00")),
         applicationId = "com.example.app",
@@ -59,6 +70,7 @@ class DeviceInfoTextTest {
         buildType = "debug",
         appVersion = "0.9.2-alpha.7",
         frameworkVersion = frameworkVersion,
+        inferenceBackend = inferenceBackend,
         device = "Google Pixel",
         android = "16 (API 36)",
         securityPatch = "2026-08-05",
@@ -71,5 +83,6 @@ class DeviceInfoTextTest {
         batteryOptimization = "NOT ignored (schedule may be killed)",
         exactAlarm = "allowed",
         selinux = selinux,
+        labFlags = labFlags,
     )
 }

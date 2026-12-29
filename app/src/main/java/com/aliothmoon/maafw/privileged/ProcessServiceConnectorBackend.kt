@@ -165,7 +165,7 @@ abstract class ProcessServiceConnectorBackend(
             }
         }
         // 特权运行暂存目录在 /data/local/tmp/maafw_runtime*，由 shell 创建、清理旧启动日志并修复属主
-        val runtimeDir = RemoteRuntimePaths.runtimeDirFor(appContext.packageName)
+        val runtimeDir = RemoteRuntimePaths.runtimeDirFor(appContext.packageName, userIdOf(appUid))
         val mkdir = "mkdir -p ${shellQuote(logFile.parentFile!!.absolutePath)} 2>/dev/null; "
         val clearOldLog = "rm -f ${shellQuote(logFile.absolutePath)} 2>/dev/null; "
         val recoveryRepair = if (enableCrashRecovery) {
@@ -237,7 +237,7 @@ abstract class ProcessServiceConnectorBackend(
     }
 
     protected open fun debugLogFile(): File =
-        RemoteRuntimePaths.bootLogFile(logFileName, appContext.packageName)
+        RemoteRuntimePaths.bootLogFile(logFileName, appContext.packageName, userIdOf(Process.myUid()))
 
     private fun dropActiveLaunch() {
         val previous = activeLaunch ?: return
@@ -346,7 +346,8 @@ abstract class ProcessServiceConnectorBackend(
         const val RESIDUAL_POLL_MS = 300L
         const val LOG_TAIL_LINES = 5
         const val LAUNCH_LOG_TAIL_BYTES = 65_536
-        const val EXTERNAL_FILES_REPAIR_MARKER_FILE = ".external_uid0_repaired_v1"
+        // v1 即便 chmod/chown 失败也会打标，升级后再确认一次。
+        const val EXTERNAL_FILES_REPAIR_MARKER_FILE = ".external_uid0_repaired_v2"
     }
 }
 

@@ -64,18 +64,9 @@ class AppLogWriter(
         NativeLogLib.setMinPriority(if (enabled) Log.VERBOSE else Log.WARN)
     }
 
-    fun writeDirect(priority: Int, tag: String?, message: String, throwable: Throwable?) {
-        val text = if (throwable != null) {
-            "$message\n${Log.getStackTraceString(throwable)}"
-        } else {
-            message
-        }
-        NativeLogLib.writeEntry(NativeLogLib.LOG_ID_MAIN, priority, tag ?: "MaaFw", text)
+    fun writeDirect(priority: Int, tag: String?, message: String) {
+        NativeLogLib.writeEntry(NativeLogLib.LOG_ID_MAIN, priority, tag ?: "MaaFw", message)
     }
-
-    /** 原生写入器直写 fd，无待排队的异步缓冲 */
-    @Suppress("UNUSED_PARAMETER")
-    suspend fun flush(timeoutMs: Long = FLUSH_TIMEOUT_MS) = Unit
 
     fun listFiles(): List<File> = runCatching {
         AppPaths.LOG_DIR.listFiles()?.filter { it.isFile && FILE_PATTERN.matches(it.name) }
@@ -103,6 +94,7 @@ class AppLogWriter(
             .append(BuildConfig.BUILD_TYPE).append("\n")
         append("MaaFwApp     : ").append(BuildConfig.MAFW_APP_VERSION).append("\n")
         append("Framework    : ").append(BuildConfig.MAFW_FRAMEWORK_VERSION.ifEmpty { "unknown" }).append("\n")
+        append("Inference    : ").append(BuildConfig.MAFW_INFERENCE_BACKEND).append("\n")
         append("Device       : ").append(Build.MANUFACTURER).append(" ").append(Build.MODEL).append("\n")
         append("OS           : Android ").append(Build.VERSION.RELEASE)
             .append(" (API ").append(Build.VERSION.SDK_INT).append(")\n")
@@ -117,7 +109,6 @@ class AppLogWriter(
         const val MAX_FILE_BYTES = 4L * 1024 * 1024
         const val MAX_FILES = 5
         const val RETRY_INTERVAL_MS = 3_000L
-        const val FLUSH_TIMEOUT_MS = 2_000L
 
         /** `app.log` 与 `app.<n>.log`；与 [LogCatalog.appLogRotated] 是一对 */
         val FILE_PATTERN = LogCatalog.APP_LOG_PATTERN

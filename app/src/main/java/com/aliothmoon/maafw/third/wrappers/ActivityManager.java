@@ -19,20 +19,12 @@ public final class ActivityManager {
     private Method getContentProviderExternalMethod;
     private boolean getContentProviderExternalMethodNewVersion = true;
     private Method removeContentProviderExternalMethod;
+    private Method removeContentProviderExternalAsUserMethod;
     private Method startActivityAsUserMethod;
     private Method forceStopPackageMethod;
 
     static ActivityManager create() {
-        try {
-            // On old Android versions, the ActivityManager is not exposed via AIDL,
-            // so use ActivityManagerNative.getDefault()
-            Class<?> cls = Class.forName("android.app.ActivityManagerNative");
-            Method getDefaultMethod = cls.getDeclaredMethod("getDefault");
-            IInterface am = (IInterface) getDefaultMethod.invoke(null);
-            return new ActivityManager(am);
-        } catch (ReflectiveOperationException e) {
-            throw new AssertionError(e);
-        }
+        return new ActivityManager(ServiceManager.getService("activity", "android.app.IActivityManager"));
     }
 
     private ActivityManager(IInterface manager) {
@@ -97,6 +89,23 @@ public final class ActivityManager {
         } catch (ReflectiveOperationException e) {
             Ln.e("Could not invoke method", e);
         }
+    }
+
+    /** 非主用户需通过 removeContentProviderExternalAsUser 释放引用（Android 10+） */
+    public void removeContentProviderExternal(String name, IBinder token, int userId) {
+        if (userId != 0) {
+            try {
+                if (removeContentProviderExternalAsUserMethod == null) {
+                    removeContentProviderExternalAsUserMethod = manager.getClass()
+                            .getMethod("removeContentProviderExternalAsUser", String.class, IBinder.class, int.class);
+                }
+                removeContentProviderExternalAsUserMethod.invoke(manager, name, token, userId);
+                return;
+            } catch (ReflectiveOperationException e) {
+                Ln.w("removeContentProviderExternalAsUser unavailable: " + e);
+            }
+        }
+        removeContentProviderExternal(name, token);
     }
 
 //    public ContentProvider createSettingsProvider() {

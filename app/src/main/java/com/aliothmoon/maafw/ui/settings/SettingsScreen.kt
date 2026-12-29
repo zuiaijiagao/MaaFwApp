@@ -98,6 +98,7 @@ fun SettingsScreen(
     onOpenAppLog: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
     onOpenWallpaper: () -> Unit,
+    onOpenLab: () -> Unit = {},
     onExportLogs: () -> Unit,
     onConfigBackup: (ConfigBackupAction) -> Unit,
     /** 点了某条搜索结果：发定位请求、按位置切页由 AppRoot 做，本页只管清掉输入 */
@@ -175,7 +176,7 @@ fun SettingsScreen(
                 BackupSection(onConfigBackup)
                 PiSection(onIntent)
                 MultiInstanceSection(settingsState, onSettingsIntent, state.slotPhases)
-                OtherSection(state, settingsState, onIntent, onSettingsIntent)
+                OtherSection(state, settingsState, onIntent, onSettingsIntent, onOpenLab)
                 AboutSection(state)
                 PoweredByFooter()
             }
@@ -519,6 +520,7 @@ private fun OtherSection(
     settingsState: SettingsUiState,
     onIntent: (SessionIntent) -> Unit,
     onSettingsIntent: (SettingsIntent) -> Unit,
+    onOpenLab: () -> Unit,
 ) {
     val locked = state.configurationLocked
     MaaSettingsSection(
@@ -567,7 +569,7 @@ private fun OtherSection(
             SettingSearchTarget(SettingAnchors.VIRTUAL_DISPLAY_BACKEND) {
                 MaaSettingRow(
                     title = stringResource(R.string.settings_virtual_display_backend_title),
-                    icon = MaaIcons.Resolution,
+                    icon = MaaIcons.VirtualDisplay,
                     info = stringResource(R.string.settings_virtual_display_backend_desc),
                     enabled = !locked,
                     footer = {
@@ -594,6 +596,18 @@ private fun OtherSection(
                     onCheckedChange = { onSettingsIntent(SettingsIntent.SetPipOnHome(it)) },
                 )
             }
+        }
+        SettingSearchTarget(SettingAnchors.LAB) {
+            MaaSettingNavRow(
+                title = stringResource(R.string.settings_lab_title),
+                icon = MaaIcons.Lab,
+                description = if (settingsState.labEnabledCount > 0) {
+                    stringResource(R.string.settings_lab_enabled_count, settingsState.labEnabledCount)
+                } else {
+                    stringResource(R.string.settings_lab_desc)
+                },
+                onClick = onOpenLab,
+            )
         }
         if (state.telemetryDeclared) {
             SettingSearchTarget(SettingAnchors.TELEMETRY) {
