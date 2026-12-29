@@ -2,11 +2,13 @@ package com.aliothmoon.maafw.settings
 
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.domain.RemoteBackend
+import com.aliothmoon.maafw.domain.VirtualDisplayBackend
 import com.aliothmoon.maafw.i18n.UiText
 import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.privileged.RemoteAccessState
 import com.aliothmoon.maafw.runner.RunDurationLimit
 import com.aliothmoon.maafw.theme.UiScale
+import com.aliothmoon.maafw.update.AutoDownloadPolicy
 import com.aliothmoon.maafw.update.UpdateChannel
 import com.aliothmoon.maafw.update.CdkVerification
 import com.aliothmoon.maafw.update.UpdateCheckResult
@@ -22,6 +24,7 @@ import com.aliothmoon.maafw.update.UpdateSource
 data class SettingsUiState(
     val remoteAccess: RemoteAccessState = RemoteAccessState(),
     val update: UpdatePanelState = UpdatePanelState(),
+    val virtualDisplayBackend: VirtualDisplayBackend = VirtualDisplayBackend.LEGACY,
     val pipOnHome: Boolean = true,
     val runDurationLimitEnabled: Boolean = false,
     val runDurationLimitMinutes: Int = RunDurationLimit.DEFAULT_MINUTES,
@@ -40,7 +43,7 @@ data class UpdatePanelState(
     val updateSource: UpdateSource = UpdateSource.MIRRORCHYAN,
     val mirrorchyanCdk: String = "",
     val autoCheckUpdate: Boolean = true,
-    val autoDownloadUpdate: Boolean = false,
+    val autoDownloadPolicy: AutoDownloadPolicy = AutoDownloadPolicy.OFF,
     val checking: Boolean = false,
     val checkResult: UpdateCheckResult? = null,
     /**
@@ -105,7 +108,7 @@ sealed interface SettingsIntent {
     /** 进设置页时验一次已填的 CDK */
     data object VerifyCdk : SettingsIntent
     data class SetAutoCheckUpdate(val enabled: Boolean) : SettingsIntent
-    data class SetAutoDownloadUpdate(val enabled: Boolean) : SettingsIntent
+    data class SetAutoDownloadPolicy(val policy: AutoDownloadPolicy) : SettingsIntent
     data class SetPipOnHome(val enabled: Boolean) : SettingsIntent
 
     /** 多开（测试）总开关 */
@@ -119,6 +122,8 @@ sealed interface SettingsIntent {
 
     /** 删掉编号最大的那块非主屏：解绑进程、清掉它的配置副本 */
     data object DeleteVirtualScreen : SettingsIntent
+
+    data class SetVirtualDisplayBackend(val backend: VirtualDisplayBackend) : SettingsIntent
     data class SetRunDurationLimitEnabled(val enabled: Boolean) : SettingsIntent
     data class SetRunDurationLimitMinutes(val minutes: Int) : SettingsIntent
     data class SetUiScale(val scale: Int) : SettingsIntent

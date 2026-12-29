@@ -108,14 +108,24 @@ open class FakePrivilegedService : RemoteService {
         return true
     }
     override fun setVirtualDisplayMode(mode: Int): Boolean = true
+    var setVirtualDisplayBackendHandler: ((Int) -> Boolean)? = null
+    val setVirtualDisplayBackendCalls = mutableListOf<Int>()
+    override fun setVirtualDisplayBackend(mode: Int): Boolean {
+        setVirtualDisplayBackendCalls += mode
+        return setVirtualDisplayBackendHandler?.invoke(mode) ?: true
+    }
     /** 最近一次建屏参数 (width, height, dpi) */
     var lastVirtualDisplayResolution: Triple<Int, Int, Int>? = null
 
     override fun setVirtualDisplayResolution(width: Int, height: Int, dpi: Int) {
         lastVirtualDisplayResolution = Triple(width, height, dpi)
     }
-    override fun startVirtualDisplay(): Int = 1
-    override fun stopVirtualDisplay() = Unit
+    var startVirtualDisplayResult: Int = 1
+    override fun startVirtualDisplay(): Int = startVirtualDisplayResult
+    var stopVirtualDisplayCount: Int = 0
+    override fun stopVirtualDisplay() {
+        stopVirtualDisplayCount++
+    }
     override fun isAppOnVirtualDisplay(packageName: String?): Boolean = true
     override fun moveAppToVirtualDisplay(packageName: String?): Boolean = true
     override fun setForceFullscreenOnVirtualDisplay(enabled: Boolean) = Unit
@@ -177,6 +187,27 @@ open class FakePrivilegedService : RemoteService {
 
     override fun dumpSystemLog(sinceMs: Long, untilMs: Long, pid: Int, processPrefix: String?): String = ""
 
+    var lastLogMinPriority: Int? = null
+    var lastLogTzOffsetSeconds: Int? = null
+    val runtimeLogTails = mutableMapOf<String, String>()
+    var crashLogDump: String = ""
+    var avcDeniedDump: String = ""
+
+    override fun setLogMinPriority(priority: Int) {
+        lastLogMinPriority = priority
+    }
+
+    override fun setLogTzOffsetSeconds(offsetSec: Int) {
+        lastLogTzOffsetSeconds = offsetSec
+    }
+
+    override fun readRuntimeLogTail(fileName: String?, maxBytes: Int): String =
+        fileName?.let { runtimeLogTails[it] }.orEmpty()
+
+    override fun dumpCrashLog(deadPid: Int, processName: String?, sinceMs: Long): String = crashLogDump
+
+    override fun dumpAvcDenied(packageName: String?, pids: IntArray?): String = avcDeniedDump
+
     var flagTier: Int = -1
     var virtualDisplayStatus: VirtualDisplayStatus? = null
     override fun getVirtualDisplayFlagTier(): Int = flagTier
@@ -228,7 +259,7 @@ class FakePrivilegedServicePort(
     private val _activeSlot = MutableStateFlow(PRIMARY_SLOT)
     override val activeSlot: StateFlow<Int> = _activeSlot.asStateFlow()
 
-    override val currentBackend: RemoteBackend? = RemoteBackend.SHIZUKU
+    override var currentBackend: RemoteBackend? = RemoteBackend.SHIZUKU
 
     var unbindCount = 0
 

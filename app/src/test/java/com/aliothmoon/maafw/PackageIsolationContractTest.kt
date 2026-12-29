@@ -1,6 +1,8 @@
 package com.aliothmoon.maafw
 
 import com.aliothmoon.maafw.constant.ShellDirs
+import com.aliothmoon.maafw.remote.RemoteRuntimePaths
+import com.aliothmoon.maafw.remote.recovery.RecoveryPaths
 import com.aliothmoon.maafw.schedule.ScheduleAlarmManager
 import com.aliothmoon.maafw.schedule.ScheduleExecutionService
 import com.aliothmoon.maafw.service.AccessibilityHelperService
@@ -12,6 +14,16 @@ import org.w3c.dom.Element
 import javax.xml.parsers.DocumentBuilderFactory
 
 class PackageIsolationContractTest {
+
+    @Test
+    fun debugBuild_usesDevApplicationIdSuffix() {
+        if (BuildConfig.DEBUG) {
+            assertTrue(
+                "debug applicationId should end with .dev: ${BuildConfig.APPLICATION_ID}",
+                BuildConfig.APPLICATION_ID.endsWith(".dev"),
+            )
+        }
+    }
 
     @Test
     fun accessibilityServiceId_matchesComponentNameShortFormRule() {
@@ -38,6 +50,15 @@ class PackageIsolationContractTest {
     fun shellDirs_areScopedToApplicationId() {
         assertEquals(BuildConfig.APPLICATION_ID, ShellDirs.AGENT_DIR.name)
         assertTrue(ShellDirs.SCREEN_FLAG.name.endsWith(BuildConfig.APPLICATION_ID))
+        assertTrue(RecoveryPaths.leaseSocketName(0).endsWith(BuildConfig.APPLICATION_ID))
+        if (BuildConfig.APPLICATION_ID != "com.aliothmoon.maafw") {
+            assertTrue(RecoveryPaths.recoveryDir().name.startsWith("maafw_recovery_"))
+            assertTrue(RemoteRuntimePaths.RUNTIME_DIR.contains("/maafw_runtime_"))
+        } else {
+            assertEquals("/data/local/tmp/maafw_runtime", RemoteRuntimePaths.RUNTIME_DIR)
+        }
+        assertEquals("/data/local/tmp/maafw_runtime", RemoteRuntimePaths.runtimeDirFor("com.aliothmoon.maafw"))
+        assertEquals("/data/local/tmp/maafw_runtime_dev", RemoteRuntimePaths.runtimeDirFor("com.aliothmoon.maafw.dev"))
     }
 
     @Test

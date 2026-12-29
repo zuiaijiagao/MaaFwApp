@@ -19,6 +19,7 @@ import com.aliothmoon.maafw.runner.MultiRunCoordinator
 import com.aliothmoon.maafw.runner.RunBusyRegistry
 import com.aliothmoon.maafw.runner.isBusy
 import com.aliothmoon.maafw.update.AndroidAbi
+import com.aliothmoon.maafw.update.AutoDownloadPolicy
 import com.aliothmoon.maafw.update.OkHttpUpdateDownloader
 import com.aliothmoon.maafw.update.TransferRateMeter
 import com.aliothmoon.maafw.update.UpdateCheckFailure
@@ -70,6 +71,7 @@ class SettingsViewModel(
     private val updateService: UpdateService,
     private val updateDownloader: OkHttpUpdateDownloader,
     private val apkInstaller: SystemApkInstaller,
+    private val isUnmeteredNetwork: () -> Boolean,
     private val currentVersion: String = BuildConfig.VERSION_NAME,
     /** 按安装包自己的 ABI 更新，不按设备：装 universal 的不会被换成单 ABI 包 */
     private val abi: AndroidAbi = AndroidAbi.fromPackageAbi(BuildConfig.MAFW_PACKAGE_ABI),
@@ -118,8 +120,8 @@ class SettingsViewModel(
             mirrorchyanCdk = cdk,
             autoCheckUpdate = autoCheck,
         )
-    }.combine(appSettings.autoDownloadUpdate) { base, autoDownload ->
-        base.copy(autoDownloadUpdate = autoDownload)
+    }.combine(appSettings.autoDownloadPolicy) { base, policy ->
+        base.copy(autoDownloadPolicy = policy)
     }
 
     val uiState: StateFlow<SettingsUiState> = combine(
@@ -144,6 +146,8 @@ class SettingsViewModel(
         base.copy(virtualScreens = screens)
     }.combine(ActiveSlotProvider.flow) { base, slot ->
         base.copy(activeSlot = slot)
+    }.combine(appSettings.virtualDisplayBackend) { base, virtualDisplayBackend ->
+        base.copy(virtualDisplayBackend = virtualDisplayBackend)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
@@ -191,9 +195,9 @@ class SettingsViewModel(
                 appSettings.setAutoCheckUpdate(intent.enabled)
             }
 
-            is SettingsIntent.SetAutoDownloadUpdate -> viewModelScope.launch {
+            is SettingsIntent.SetAutoDownloadPolicy -> viewModelScope.launch {
                 if (updateSettingsLocked()) return@launch
-                appSettings.setAutoDownloadUpdate(intent.enabled)
+                appSettings.setAutoDownloadPolicy(intent.policy)
             }
 
             is SettingsIntent.SetMultiInstanceEnabled -> viewModelScope.launch {
@@ -259,6 +263,10 @@ class SettingsViewModel(
                 appSettings.setPipOnHome(intent.enabled)
             }
 
+            is SettingsIntent.SetVirtualDisplayBackend -> viewModelScope.launch {
+                appSettings.setVirtualDisplayBackend(intent.backend)
+            }
+
             is SettingsIntent.SetRunDurationLimitEnabled -> viewModelScope.launch {
                 appSettings.setRunDurationLimitEnabled(intent.enabled)
             }
@@ -320,7 +328,13 @@ class SettingsViewModel(
             return
         }
         updateOperation.update { it.copy(checking = false, checkResult = result) }
-        if (appSettings.autoDownloadUpdate.value) {
+        val policy = appSettings.autoDownloadPolicy.value
+        val shouldAutoDownload = when (policy) {
+            AutoDownloadPolicy.OFF -> false
+            AutoDownloadPolicy.ALWAYS -> true
+            AutoDownloadPolicy.WIFI_ONLY -> isUnmeteredNetwork()
+        }
+        if (shouldAutoDownload) {
             downloadUpdate()
         } else {
             updateOperation.update { it.copy(updatePrompt = available) }

@@ -1,6 +1,7 @@
 package com.aliothmoon.maafw.privileged
 
 import com.aliothmoon.maafw.domain.RemoteBackend
+import com.aliothmoon.maafw.remote.RemoteRuntimePaths
 import com.aliothmoon.maafw.remote.RemoteServiceImpl
 
 /**
@@ -18,6 +19,7 @@ class ShizukuProcessServiceConnector(private val slot: Int = PRIMARY_SLOT) :
     override val processNameSuffix: String = processSuffixFor(slot, "shizuku_service")
     override val serviceClass: Class<*> = RemoteServiceImpl::class.java
     override val logFileName: String = logNameFor(slot, "shizuku_launch_debug")
+    override val enableCrashRecovery = true
 
     // 进程侧失败由 alive 轮询秒级暴露，超时只兜"进程活着但不回投"；实测全链 <1s，留 10 倍余量
     override val spawnTimeoutMs: Long = 10_000L

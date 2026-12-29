@@ -65,6 +65,7 @@ import com.aliothmoon.maafw.runner.RunLauncher
 import com.aliothmoon.maafw.runner.RunTrigger
 import com.aliothmoon.maafw.runner.ConfirmToken
 import com.aliothmoon.maafw.runner.RunLogRecorder
+import com.aliothmoon.maafw.runner.RunDurationLimit
 import com.aliothmoon.maafw.runner.RunnerCommandResult
 import com.aliothmoon.maafw.runner.RunnerPort
 import com.aliothmoon.maafw.runner.RunnerState
@@ -124,7 +125,7 @@ private data class SettingsSnapshot(
 )
 
 
-/** 快捷面板「自动设置」那两项；同样只为压元数 */
+/** 快捷面板与全局默认偏好；同样只为压元数 */
 private data class QuickSnapshot(
     val closeAppAfterTask: Boolean = false,
     val touchPreviewEnabled: Boolean = true,
@@ -132,6 +133,7 @@ private data class QuickSnapshot(
     /** 多开：网格页列数与格内日志；不开关多开时它们也照常读，只是界面不出现 */
     val virtualScreenTwoColumns: Boolean = false,
     val showVirtualScreenRunLog: Boolean = false,
+    val runDurationLimitMinutes: Int = RunDurationLimit.DEFAULT_MINUTES,
 )
 
 /** 提权相关几条流的一次快照；只为把外层 combine 的元数压回 4 以内 */
@@ -218,6 +220,9 @@ class SessionViewModel(
             ) { quick, two -> quick.copy(virtualScreenTwoColumns = two) }
                 .combine(appSettings.showVirtualScreenRunLog) { quick, log ->
                     quick.copy(showVirtualScreenRunLog = log)
+                }
+                .combine(appSettings.runDurationLimitMinutes) { quick, minutes ->
+                    quick.copy(runDurationLimitMinutes = minutes)
                 },
         ) { snapshot, quick -> snapshot.copy(quick = quick) }
 
@@ -631,6 +636,7 @@ class SessionViewModel(
             telemetryEnabled = settings.quick.telemetryEnabled,
             virtualScreenTwoColumns = settings.quick.virtualScreenTwoColumns,
             showVirtualScreenRunLog = settings.quick.showVirtualScreenRunLog,
+            globalRunDurationLimitMinutes = settings.quick.runDurationLimitMinutes,
             resolutionPreset = settings.resolutionPreset,
             remoteAccess = privileged.access,
             remoteAccessGranting = privileged.granting,
@@ -713,6 +719,13 @@ class SessionViewModel(
 
             is SessionIntent.RenameConfiguration -> guarded {
                 mutateConfiguration(intent.id) { it.copy(name = intent.name) }
+            }
+
+            is SessionIntent.UpdateConfiguration -> guarded {
+                val limit = RunDurationLimit.normalizeOrNull(intent.runDurationLimitMinutes)
+                mutateConfiguration(intent.id) {
+                    it.copy(name = intent.name, runDurationLimitMinutes = limit)
+                }
             }
 
             is SessionIntent.DeleteConfiguration -> guarded {

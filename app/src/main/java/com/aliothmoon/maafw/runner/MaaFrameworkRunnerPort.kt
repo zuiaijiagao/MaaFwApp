@@ -8,16 +8,18 @@ import com.aliothmoon.maafw.RemoteService
 import com.aliothmoon.maafw.constant.AppPaths
 import com.aliothmoon.maafw.constant.DefaultDisplayConfig
 import com.aliothmoon.maafw.constant.PrivilegedGrant
+import com.aliothmoon.maafw.domain.RemoteBackend
 import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.domain.TaskSpecialStep
+import com.aliothmoon.maafw.domain.VirtualDisplayBackend
 import com.aliothmoon.maafw.i18n.UiText
 import com.aliothmoon.maafw.i18n.uiTextFromFramework
 import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.privileged.DISPLAY_CALL_TIMEOUT_MS
-import com.aliothmoon.maafw.privileged.LogcatServiceManager
 import com.aliothmoon.maafw.privileged.PRIMARY_SLOT
 import com.aliothmoon.maafw.privileged.PrivilegedServicePort
 import com.aliothmoon.maafw.privileged.PrivilegedServiceState
+import com.aliothmoon.maafw.privileged.RemoteAccessPort
 import com.aliothmoon.maafw.privileged.RemoteCallStuckException
 import com.aliothmoon.maafw.privileged.START_DISPLAY_TIMEOUT_MS
 import com.aliothmoon.maafw.privileged.ServiceConnectResult
@@ -65,12 +67,15 @@ class MaaFrameworkRunnerPort(
     private val runMode: () -> RunMode,
     /** 同上：分辨率预设可能两轮之间被改 */
     private val resolutionPreset: () -> ResolutionPreset,
+    /** 同上：后台虚拟屏后端（Legacy / VDM）可能两轮之间被改 */
+    private val virtualDisplayBackend: () -> VirtualDisplayBackend = { VirtualDisplayBackend.LEGACY },
     /** 调试模式：传给特权进程 setup 的 isDebug，开启 MaaFramework 详细日志 */
     private val debugMode: () -> Boolean,
     /** 同上：出错存图可能两轮之间被改，每轮 setup 后现读 */
     private val saveOnError: () -> Boolean,
     private val scope: CoroutineScope,
     private val servicePort: PrivilegedServicePort,
+    private val accessPort: RemoteAccessPort,
     /** 取值函数而不是实例：sink → RunJournal → FocusDispatcher → RunnerPort 成环，构造时解析会栈溢出 */
     private val textInputSink: () -> ITextInputSink,
     /**
@@ -146,8 +151,17 @@ class MaaFrameworkRunnerPort(
         // 都会 destroy 远端，而死亡通知在那之前就解绑了，状态只落到 Disconnected / Connecting
         scope.launch {
             servicePort.serviceState.collect { serviceState ->
-                if (remoteGone(serviceState)) {
-                    abortRun(uiTextOf(R.string.msg_fail_privileged_exited), "privileged process gone mid-run ($serviceState), forcing abort")
+                if (_state.value.phase.isBusy && remoteGone(serviceState)) {
+                    // adb 模式的 Shizuku 一掉，经它起的提权进程跟着没了；死讯可能晚到，等 1 秒确认
+                    val shizukuGone = serviceState == PrivilegedServiceState.Died &&
+                        servicePort.currentBackend == RemoteBackend.SHIZUKU &&
+                        accessPort.awaitShizukuGone()
+                    val reason = if (shizukuGone) {
+                        uiTextOf(R.string.service_died_shizuku_stopped)
+                    } else {
+                        uiTextOf(R.string.msg_fail_privileged_exited)
+                    }
+                    abortRun(reason, "privileged process gone mid-run ($serviceState, shizukuGone=$shizukuGone), forcing abort")
                 }
             }
         }
@@ -459,22 +473,6 @@ class MaaFrameworkRunnerPort(
         service: RemoteService,
         executionId: String,
     ): UiText? {
-        // 调试模式：把 app + 特权进程的 logcat 抓到 external/debug/logcat（对齐 MaaMeow）。
-        // 跟主服务同后端；bind 只在首次生效，startCapture 对已抓的 pid 是空操作。
-        // 排在 setup 之前：它不依赖 setup，而 setup 失败正是最需要现场的时候
-        if (debugMode()) {
-            scope.launch(MaaDispatchers.IO) {
-                runCatching {
-                    val backend = servicePort.currentBackend ?: return@runCatching
-                    LogcatServiceManager.bind(backend)
-                    LogcatServiceManager.startCapture(
-                        appPid = Process.myPid(),
-                        servicePid = service.pid(),
-                        userDir = debugRoot().absolutePath,
-                    )
-                }.onFailure { Timber.w(it, "LogcatService startCapture failed") }
-            }
-        }
         grantSelfBatteryExemption(service)
         // 日志与本轮的出错存图按屏落，多开时不能共用一份
         if (!service.setup(piRoot.absolutePath, runLogDir().absolutePath, debugMode())) {
@@ -490,7 +488,11 @@ class MaaFrameworkRunnerPort(
             return uiTextOf(R.string.msg_reject_switch_display_mode, mode)
         }
         // 主屏模式不建屏也不设分辨率：尺寸是设备当下的物理尺寸，由特权进程侧的采集器供数
+        val displayBackend = if (mode == RunMode.BACKGROUND) virtualDisplayBackend() else VirtualDisplayBackend.LEGACY
         val (width, height) = if (mode == RunMode.BACKGROUND) {
+            if (!switchVirtualDisplayBackend(service, displayBackend)) {
+                return uiTextOf(R.string.msg_reject_display_backend_switch_blocked)
+            }
             val preset = resolutionPreset()
             preset.resolution.also { (w, h) ->
                 // 屏还在时改分辨率会重建采集，同样可能卡在 native 收尾
@@ -500,7 +502,11 @@ class MaaFrameworkRunnerPort(
             DisplayResolution(0, 0)
         }
         if (service.bounded("startVirtualDisplay", START_DISPLAY_TIMEOUT_MS) { it.startVirtualDisplay() } == DefaultDisplayConfig.DISPLAY_NONE) {
-            return if (mode == RunMode.FOREGROUND) uiTextOf(R.string.msg_reject_primary_capture) else uiTextOf(R.string.msg_reject_virtual_display)
+            return when {
+                mode == RunMode.FOREGROUND -> uiTextOf(R.string.msg_reject_primary_capture)
+                displayBackend == VirtualDisplayBackend.VDM -> uiTextOf(R.string.msg_reject_vdm_display_failed)
+                else -> uiTextOf(R.string.msg_reject_virtual_display)
+            }
         }
 
         bindRunnerCallback(service, ExecutionCallback(executionId, plan.taskLabelMap()))
@@ -547,6 +553,23 @@ class MaaFrameworkRunnerPort(
         var target = now.toLocalDate().atStartOfDay(zone).plusMinutes(step.minuteOfDay.toLong())
         if (!target.isAfter(now)) target = target.plusDays(1)
         return target.toInstant().toEpochMilli()
+    }
+
+    /**
+     * 首次切换被拒通常是上一轮遗留的虚拟屏仍在运行：先关掉旧屏再试一次；
+     * 仍被拒则由外层明确拒跑，不静默回退到旧后端
+     */
+    private suspend fun switchVirtualDisplayBackend(
+        service: RemoteService,
+        backend: VirtualDisplayBackend,
+    ): Boolean {
+        val mode = backend.aidlMode
+        if (service.bounded("setVirtualDisplayBackend") { it.setVirtualDisplayBackend(mode) }) {
+            return true
+        }
+        Timber.i("setVirtualDisplayBackend(%s) rejected while old display active, stopping display and retrying", backend)
+        service.bounded("stopVirtualDisplay") { it.stopVirtualDisplay() }
+        return service.bounded("setVirtualDisplayBackend") { it.setVirtualDisplayBackend(mode) }
     }
 
     /** 开跑前经 15s bounded 刷新本应用省电白名单与后台不受限，避免长时间跑任务被 ROM 杀后台 */

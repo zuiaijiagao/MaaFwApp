@@ -336,11 +336,57 @@ class LogExportServiceTest {
         assertNull(service(context = ctx).shareIntent())
     }
 
+    @Test
+    fun `packs PI unpack diagnostics entry when present`() = runTest {
+        val zip = service(piUnpackDiagnostics = { "=== PI Unpack Failure ===\nENOSPC" }).exportZip()
+
+        assertNotNull(zip)
+        ZipFile(zip!!).use { archive ->
+            val names = archive.entries().toList().map { it.name }
+            assertEquals(listOf("device_info.txt", LogCatalog.PI_UNPACK_DIAG_ENTRY), names)
+            assertEquals(
+                "=== PI Unpack Failure ===\nENOSPC",
+                archive.getInputStream(archive.getEntry(LogCatalog.PI_UNPACK_DIAG_ENTRY)).readBytes().decodeToString(),
+            )
+        }
+    }
+
+    @Test
+    fun `packs remote runtime logs and avc denied snapshot with secret redaction`() = runTest {
+        val extras = LogExportService.RemoteExportExtras(
+            runtimeLogs = mapOf("shizuku_launch_debug.log" to "boot pin=secret12 ok"),
+            avcDenied = "avc: denied { write } scontext=u:r:shell:s0",
+        )
+        val zip = service(
+            secrets = listOf("secret12"),
+            remoteExtras = { extras },
+        ).exportZip()
+
+        assertNotNull(zip)
+        ZipFile(zip!!).use { archive ->
+            val names = archive.entries().toList().map { it.name }
+            assertEquals(
+                listOf("device_info.txt", "remote/shizuku_launch_debug.log", "remote/avc_denied.log"),
+                names,
+            )
+            assertEquals(
+                "boot pin=*** ok",
+                archive.getInputStream(archive.getEntry("remote/shizuku_launch_debug.log")).readBytes().decodeToString(),
+            )
+            assertEquals(
+                "avc: denied { write } scontext=u:r:shell:s0",
+                archive.getInputStream(archive.getEntry("remote/avc_denied.log")).readBytes().decodeToString(),
+            )
+        }
+    }
+
     private fun service(
         context: Context = mockk<Context>(),
         secrets: List<String> = emptyList(),
         maxZipBytes: Long = Long.MAX_VALUE,
         flushAppLog: suspend () -> Unit = {},
+        piUnpackDiagnostics: () -> String? = { null },
+        remoteExtras: suspend () -> LogExportService.RemoteExportExtras = { LogExportService.RemoteExportExtras() },
         fallbackDir: File = cacheExportDir,
     ) = LogExportService(
         context = context,
@@ -351,6 +397,8 @@ class LogExportServiceTest {
         secrets = { secrets },
         maxZipBytes = maxZipBytes,
         flushAppLog = flushAppLog,
+        piUnpackDiagnostics = piUnpackDiagnostics,
+        remoteExtras = remoteExtras,
         fallbackExportDir = { fallbackDir },
     )
 

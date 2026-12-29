@@ -8,15 +8,20 @@ import com.aliothmoon.maafw.ITextInputSink
 import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.constant.AppPaths
+import com.aliothmoon.maafw.constant.DefaultDisplayConfig
 import com.aliothmoon.maafw.constant.PrivilegedGrant
+import com.aliothmoon.maafw.constant.VirtualDisplayBackendMode
 import com.aliothmoon.maafw.domain.ControllerDefinition
 import com.aliothmoon.maafw.domain.ResourceDefinition
 import com.aliothmoon.maafw.domain.RunConfigurationId
 import com.aliothmoon.maafw.domain.RunMode
+import com.aliothmoon.maafw.domain.VirtualDisplayBackend
 import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.privileged.FakePrivilegedService
 import com.aliothmoon.maafw.privileged.FakePrivilegedServicePort
+import com.aliothmoon.maafw.privileged.FakeRemoteAccessPort
 import com.aliothmoon.maafw.privileged.PrivilegedServiceState
+import com.aliothmoon.maafw.privileged.RemoteAccessState
 import com.aliothmoon.maafw.project.PiInstaller
 import io.mockk.clearMocks
 import io.mockk.every
@@ -30,6 +35,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.AfterClass
@@ -96,8 +102,12 @@ class MaaFrameworkRunnerPortTest {
         scope: TestScope,
         service: FakePrivilegedService = FakePrivilegedService(),
         servicePort: FakePrivilegedServicePort = FakePrivilegedServicePort(service),
+        accessPort: FakeRemoteAccessPort = FakeRemoteAccessPort(
+            RemoteAccessState(shizukuAvailable = true, shizukuGranted = true),
+        ),
         saveOnError: () -> Boolean = { true },
         resolutionPreset: () -> ResolutionPreset = { ResolutionPresets.builtIn.first() },
+        virtualDisplayBackend: () -> VirtualDisplayBackend = { VirtualDisplayBackend.LEGACY },
         debugMode: () -> Boolean = { false },
         packageName: String = "",
         appUid: Int = 0,
@@ -110,10 +120,12 @@ class MaaFrameworkRunnerPortTest {
             nativeLibraryDir = "/lib",
             runMode = { RunMode.BACKGROUND },
             resolutionPreset = resolutionPreset,
+            virtualDisplayBackend = virtualDisplayBackend,
             debugMode = debugMode,
             saveOnError = saveOnError,
             scope = scope.backgroundScope,
             servicePort = servicePort,
+            accessPort = accessPort,
             textInputSink = { textInputSink },
             packageName = packageName,
             appUid = appUid,
@@ -154,6 +166,33 @@ class MaaFrameworkRunnerPortTest {
         advanceUntilIdle()
 
         assertFalse(service.saveOnError)
+    }
+
+    @Test
+    fun `backend switch rejected once stops residual virtual display and retries`() = runTest(dispatcher) {
+        val service = FakePrivilegedService()
+        service.setVirtualDisplayBackendHandler = { service.stopVirtualDisplayCount > 0 }
+        val (runner, _) = port(this, service, virtualDisplayBackend = { VirtualDisplayBackend.VDM })
+
+        assertEquals(RunnerCommandResult.Accepted, runner.start(plan(), "e1"))
+        advanceUntilIdle()
+
+        assertEquals(1, service.stopVirtualDisplayCount)
+        assertEquals(
+            listOf(VirtualDisplayBackendMode.VDM, VirtualDisplayBackendMode.VDM),
+            service.setVirtualDisplayBackendCalls,
+        )
+    }
+
+    @Test
+    fun `vdm display creation failure rejects with dedicated vdm error message`() = runTest(dispatcher) {
+        val service = FakePrivilegedService().apply {
+            startVirtualDisplayResult = DefaultDisplayConfig.DISPLAY_NONE
+        }
+        val (runner, _) = port(this, service, virtualDisplayBackend = { VirtualDisplayBackend.VDM })
+
+        val result = runner.start(plan(), "e1") as RunnerCommandResult.Rejected
+        assertEquals(uiTextOf(R.string.msg_reject_vdm_display_failed), result.reason)
     }
 
     /** dpi 跟着预设走，不再是写死的常量 */
@@ -384,10 +423,61 @@ class MaaFrameworkRunnerPortTest {
 
         runner.start(plan(), "e1")
         servicePort.emit(PrivilegedServiceState.Died)
-        repeat(4) { testScheduler.runCurrent() }
+        advanceTimeBy(1_500)
+        testScheduler.runCurrent()
 
         assertEquals(RunnerPhase.Idle, runner.state.value.phase)
         assertEquals(listOf("e1"), events.filter { it.event is RunnerEvent.ExecutionFinished }.map { it.executionId })
+    }
+
+    @Test
+    fun `privileged death followed by Shizuku stopping within 1s reports Shizuku stopped`() = runTest(dispatcher) {
+        val servicePort = FakePrivilegedServicePort()
+        val accessPort = FakeRemoteAccessPort(RemoteAccessState(shizukuAvailable = true, shizukuGranted = true))
+        val (runner, _) = port(this, servicePort = servicePort, accessPort = accessPort)
+
+        runner.start(plan(), "e1")
+        servicePort.emit(PrivilegedServiceState.Died)
+        advanceTimeBy(300)
+        testScheduler.runCurrent()
+        // Shizuku 死讯晚到 300ms
+        accessPort.emit(RemoteAccessState(shizukuAvailable = false, shizukuGranted = false))
+        testScheduler.runCurrent()
+
+        assertEquals(RunnerPhase.Idle, runner.state.value.phase)
+        val result = runner.state.value.latestResult as ExecutionResult.Failed
+        assertTrue(result.reason.isResource(R.string.service_died_shizuku_stopped))
+    }
+
+    @Test
+    fun `privileged death while Shizuku stays alive reports generic privileged exit`() = runTest(dispatcher) {
+        val servicePort = FakePrivilegedServicePort()
+        val accessPort = FakeRemoteAccessPort(RemoteAccessState(shizukuAvailable = true, shizukuGranted = true))
+        val (runner, _) = port(this, servicePort = servicePort, accessPort = accessPort)
+
+        runner.start(plan(), "e1")
+        servicePort.emit(PrivilegedServiceState.Died)
+        advanceTimeBy(1_100)
+        testScheduler.runCurrent()
+
+        assertEquals(RunnerPhase.Idle, runner.state.value.phase)
+        val result = runner.state.value.latestResult as ExecutionResult.Failed
+        assertTrue(result.reason.isResource(R.string.msg_fail_privileged_exited))
+    }
+
+    @Test
+    fun `privileged death on Root backend aborts immediately without waiting for Shizuku`() = runTest(dispatcher) {
+        val servicePort = FakePrivilegedServicePort().apply { currentBackend = RemoteBackend.ROOT }
+        val accessPort = FakeRemoteAccessPort(RemoteAccessState(shizukuAvailable = false, configuredBackend = RemoteBackend.ROOT))
+        val (runner, _) = port(this, servicePort = servicePort, accessPort = accessPort)
+
+        runner.start(plan(), "e1")
+        servicePort.emit(PrivilegedServiceState.Died)
+        repeat(4) { testScheduler.runCurrent() }
+
+        assertEquals(RunnerPhase.Idle, runner.state.value.phase)
+        val result = runner.state.value.latestResult as ExecutionResult.Failed
+        assertTrue(result.reason.isResource(R.string.msg_fail_privileged_exited))
     }
 
     /** 主动断开会 destroy 远端，死亡通知先解绑了，只看得到 Disconnected；不收回就永远锁着 */

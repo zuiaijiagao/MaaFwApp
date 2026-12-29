@@ -208,6 +208,7 @@ object RunPlanBuilder {
                     )
                 },
                 skippedTasks = skippedTasks,
+                runDurationLimitMinutes = RunDurationLimit.normalizeOrNull(runConfiguration.runDurationLimitMinutes),
             ),
         )
     }

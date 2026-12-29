@@ -14,6 +14,7 @@ import com.aliothmoon.maafw.constant.DisplayMode
 import com.aliothmoon.maafw.constant.VirtualDisplayStatus
 import com.aliothmoon.maafw.maa.MaaFrameworkLoader
 import com.aliothmoon.maafw.remote.internal.ActivityUtils
+import com.aliothmoon.maafw.remote.internal.BackgroundDisplay
 import com.aliothmoon.maafw.remote.internal.DisplayLifecycle
 import com.aliothmoon.maafw.remote.internal.AppWatchdog
 import com.aliothmoon.maafw.remote.internal.GameFpsMonitor
@@ -26,6 +27,7 @@ import com.aliothmoon.maafw.remote.internal.ScreenManager
 import com.aliothmoon.maafw.remote.internal.StaleFrameGuard
 import com.aliothmoon.maafw.constant.PrivilegedGrant
 import com.aliothmoon.maafw.log.LogExportCollector
+import com.aliothmoon.maafw.log.NativeLogLib
 import com.aliothmoon.maafw.log.toWireJson
 import com.aliothmoon.maafw.remote.internal.LogcatRetention
 import com.aliothmoon.maafw.remote.internal.MaafwLogRetention
@@ -33,10 +35,11 @@ import com.aliothmoon.maafw.remote.internal.PathDiagnosis
 import com.aliothmoon.maafw.remote.internal.ProcessExitQuery
 import com.aliothmoon.maafw.remote.internal.SystemLogDump
 import com.aliothmoon.maafw.remote.internal.ThreadDump
-import com.aliothmoon.maafw.remote.internal.VirtualDisplayManager
 import com.aliothmoon.maafw.remote.internal.WakeUnlockController
 import com.aliothmoon.maafw.remote.internal.XmsfFirewall
+import com.aliothmoon.maafw.remote.recovery.RecoveryCoordinator
 import com.aliothmoon.maafw.root.ProcessExit
+import com.aliothmoon.maafw.root.RootUserService
 import com.aliothmoon.maafw.third.FakeContext
 import com.aliothmoon.maafw.third.Ln
 import com.aliothmoon.maafw.third.wrappers.ServiceManager
@@ -47,6 +50,7 @@ import android.os.Process
 import android.provider.Settings
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.RandomAccessFile
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -88,11 +92,17 @@ class RemoteServiceImpl : RemoteService.Stub() {
             Thread { runCatching(::cleanup) }.apply { name = "remote-shutdown-hook" }
         )
         startHeartbeatWatchdog()
-        // 上一实例可能断了 xmsf 的网没来得及恢复（被杀、崩溃），规则在 netd 里不随进程消失；
-        // 要跑 shell，挪到后台线程，构造函数不能拖
-        Thread { runCatching(XmsfFirewall::ensureRestored) }.apply { name = "xmsf-boot-restore" }.start()
+        // 后台先完成恢复日志领养并兜底恢复上一实例残留的 xmsf 断网规则；构造函数不能阻塞
+        Thread {
+            runCatching { ensureRecoveryReady() }
+                .onFailure { Ln.w("$TAG: recovery session boot init failed: ${it.message}") }
+            runCatching(XmsfFirewall::ensureRestored)
+        }.apply { name = "xmsf-boot-restore" }.start()
         RemoteBootTrace.mark("CTOR_DONE")
     }
+
+    private fun ensureRecoveryReady(): Boolean =
+        RecoveryCoordinator.ensureSessionReady(userId = RootUserService.callerUserId())
 
     override fun destroy() {
         destroyed.set(true)
@@ -125,7 +135,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
     override fun watchdogState(): Int {
         val state = AppWatchdog.state.value
         if (state != AppWatchdog.STATE_IDLE) return state
-        val displayId = VirtualDisplayManager.getDisplayId()
+        val displayId = BackgroundDisplay.displayId()
         if (displayId == DefaultDisplayConfig.DISPLAY_NONE) return state
         val target = AppWatchdog.targetPackage
         val onDisplay = if (target != null) {
@@ -172,6 +182,8 @@ class RemoteServiceImpl : RemoteService.Stub() {
 
     override fun setPackageNetworkingEnabled(packageName: String?, enabled: Boolean): Boolean {
         if (packageName.isNullOrBlank()) return false
+        val ready = ensureRecoveryReady()
+        if (!enabled && !ready) return false
         return XmsfFirewall.setNetworkingEnabled(packageName, enabled)
     }
 
@@ -180,7 +192,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
             Ln.i("$TAG: stopTargetApp skipped, watchdog never acquired a target")
             return false
         }
-        return ActivityUtils.forceStop(target, VirtualDisplayManager.getDisplayId()).also { stopped ->
+        return ActivityUtils.forceStop(target, BackgroundDisplay.displayId()).also { stopped ->
             if (stopped) Ln.i("$TAG: force-stopped $target")
         }
     }
@@ -190,6 +202,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
     }
 
     override fun setup(piRoot: String?, logDir: String?, isDebug: Boolean): Boolean {
+        ensureRecoveryReady()
         if (piRoot.isNullOrBlank() || !File(piRoot).isDirectory) {
             // 属主与挂载点能分清是 root 建坏的目录，还是存储栈不让 shell 进 Android/data
             val diagnosis = piRoot?.takeIf { it.isNotBlank() }?.let { PathDiagnosis.diagnose(File(it)) } ?: "no path"
@@ -253,16 +266,66 @@ class RemoteServiceImpl : RemoteService.Stub() {
     override fun getProcessExitRecords(packageName: String?, sinceMs: Long, maxNum: Int): String =
         ProcessExitQuery.query(packageName, sinceMs, maxNum).toWireJson()
 
-    override fun getVirtualDisplayFlagTier(): Int = VirtualDisplayManager.getFlagTier()
+    override fun getVirtualDisplayFlagTier(): Int = BackgroundDisplay.status().flagTier
 
-    override fun getVirtualDisplayStatusJson(): String = VirtualDisplayStatus(
-        displayId = VirtualDisplayManager.getDisplayId(),
-        flagTier = VirtualDisplayManager.getFlagTier(),
-        displayGroupId = VirtualDisplayManager.getDisplayGroupId(),
-    ).toWireJson()
+    override fun getVirtualDisplayStatusJson(): String = BackgroundDisplay.status().toWireJson()
 
-    override fun dumpSystemLog(sinceMs: Long, untilMs: Long, pid: Int, processPrefix: String?): String =
-        SystemLogDump.dump(sinceMs, untilMs, pid, processPrefix.orEmpty())
+    override fun setVirtualDisplayBackend(mode: Int): Boolean = synchronized(DisplayLifecycle.lock) {
+        BackgroundDisplay.setBackendMode(mode)
+    }
+
+    override fun dumpSystemLog(sinceMs: Long, untilMs: Long, pid: Int, processPrefix: String?): String {
+        // 空前缀行行命中，会把整份系统日志带出设备
+        if (processPrefix.isNullOrEmpty()) return "# missing process prefix"
+        return SystemLogDump.dump(sinceMs, untilMs, pid, processPrefix)
+    }
+
+    override fun setLogMinPriority(priority: Int) {
+        NativeLogLib.setMinPriority(priority)
+    }
+
+    override fun setLogTzOffsetSeconds(offsetSec: Int) {
+        NativeLogLib.setTzOffsetSeconds(offsetSec)
+    }
+
+    override fun readRuntimeLogTail(fileName: String?, maxBytes: Int): String {
+        if (fileName.isNullOrBlank() || '/' in fileName || ".." in fileName) return ""
+        val file = File(RemoteRuntimePaths.RUNTIME_DIR, fileName)
+        if (!file.isFile) return ""
+        return runCatching {
+            val cap = maxBytes.coerceIn(256, 65_536)
+            RandomAccessFile(file, "r").use { raf ->
+                val total = raf.length()
+                if (total <= 0L) return@use ""
+                val start = (total - cap).coerceAtLeast(0L)
+                val toRead = (total - start).toInt()
+                raf.seek(start)
+                val buf = ByteArray(toRead)
+                var filled = 0
+                while (filled < toRead) {
+                    val n = raf.read(buf, filled, toRead - filled)
+                    if (n < 0) break
+                    filled += n
+                }
+                var offset = 0
+                if (start > 0L) {
+                    // 跳过截断落在 UTF-8 多字节字符中间的前导续字节 (10xxxxxx)
+                    while (offset < filled && (buf[offset].toInt() and 0xC0) == 0x80) {
+                        offset++
+                    }
+                }
+                if (offset >= filled) "" else String(buf, offset, filled - offset, Charsets.UTF_8)
+            }
+        }.getOrDefault("")
+    }
+
+    override fun dumpCrashLog(deadPid: Int, processName: String?, sinceMs: Long): String =
+        SystemLogDump.dumpCrashLog(deadPid, processName.orEmpty(), sinceMs)
+
+    override fun dumpAvcDenied(packageName: String?, pids: IntArray?): String {
+        if (packageName.isNullOrBlank()) return ""
+        return SystemLogDump.dumpAvcDenied(packageName, pids ?: IntArray(0))
+    }
 
     override fun dumpThreads(): String = ThreadDump.capture()
 
@@ -302,7 +365,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
     }
 
     override fun setVirtualDisplayResolution(width: Int, height: Int, dpi: Int) = synchronized(DisplayLifecycle.lock) {
-        VirtualDisplayManager.setResolution(width, height, dpi)
+        BackgroundDisplay.setResolution(width, height, dpi)
         syncUserActivityKeepAlive()
     }
 
@@ -315,22 +378,22 @@ class RemoteServiceImpl : RemoteService.Stub() {
     }
 
     private fun startBackgroundDisplay(): Int {
-        val reused = VirtualDisplayManager.getDisplayId()
+        val reused = BackgroundDisplay.displayId()
         if (reused != DefaultDisplayConfig.DISPLAY_NONE && !PowerController.ensureDisplayAwake(reused)) {
             Ln.w("$TAG: display $reused asleep, recreating")
             stopBackgroundDisplay()
         }
-        return VirtualDisplayManager.start().also { syncUserActivityKeepAlive() }
+        return BackgroundDisplay.start().also { syncUserActivityKeepAlive() }
     }
 
     private fun stopBackgroundDisplay() {
         GameFpsMonitor.stop()
         StaleFrameGuard.stop()
-        VirtualDisplayManager.stop()
+        BackgroundDisplay.stop()
         syncUserActivityKeepAlive()
     }
 
-    private fun backgroundDisplayId(): Int? = VirtualDisplayManager.getDisplayId().takeIf {
+    private fun backgroundDisplayId(): Int? = BackgroundDisplay.displayId().takeIf {
         virtualDisplayMode.get() == DisplayMode.BACKGROUND && it != DefaultDisplayConfig.DISPLAY_NONE
     }
 
@@ -362,7 +425,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
 
     /** 没有虚拟屏时返回 true：调用方据此判断「是否需要拉回」，无屏可拉即无需处理 */
     override fun isAppOnVirtualDisplay(packageName: String): Boolean {
-        val displayId = VirtualDisplayManager.getDisplayId()
+        val displayId = BackgroundDisplay.displayId()
         if (displayId == DefaultDisplayConfig.DISPLAY_NONE) return true
         return ActivityUtils.isAppOnDisplay(packageName, displayId).also { onDisplay ->
             if (onDisplay) GameFpsMonitor.ensureStarted(packageName)
@@ -370,7 +433,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
     }
 
     override fun moveAppToVirtualDisplay(packageName: String): Boolean {
-        val displayId = VirtualDisplayManager.getDisplayId()
+        val displayId = BackgroundDisplay.displayId()
         if (displayId == DefaultDisplayConfig.DISPLAY_NONE) {
             Ln.w("$TAG: moveAppToVirtualDisplay: no active virtual display")
             return false
@@ -383,10 +446,16 @@ class RemoteServiceImpl : RemoteService.Stub() {
     }
 
     override fun setDisplayPower(on: Boolean) {
+        val ready = ensureRecoveryReady()
+        if (!on && !ready) return
         PowerController.setDisplayPower(on)
     }
 
-    override fun setDisplayPowerSync(on: Boolean): Boolean = PowerController.setDisplayPower(on)
+    override fun setDisplayPowerSync(on: Boolean): Boolean {
+        val ready = ensureRecoveryReady()
+        if (!on && !ready) return false
+        return PowerController.setDisplayPower(on)
+    }
 
     override fun getLastWakeTrace(sinceElapsedMs: Long): String = WakeUnlockController.lastTrace(sinceElapsedMs)
 
@@ -397,6 +466,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
      * 用户看到「已修改」却什么都没变，只会以为是自己屏幕不支持
      */
     override fun setForcedDisplaySize(width: Int, height: Int): Boolean {
+        if (!ensureRecoveryReady()) return false
         Ln.i("$TAG: setForcedDisplaySize(${width}x$height)")
         return runCatching { ScreenManager.setForcedDisplaySize(width, height) }
             .onFailure { Ln.e("$TAG: setForcedDisplaySize failed: ${it.message}") }
@@ -404,6 +474,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
     }
 
     override fun clearForcedDisplaySize(): Boolean {
+        ensureRecoveryReady()
         Ln.i("$TAG: clearForcedDisplaySize")
         return runCatching { ScreenManager.clearForcedDisplaySize() }
             .onFailure { Ln.e("$TAG: clearForcedDisplaySize failed: ${it.message}") }
@@ -454,7 +525,7 @@ class RemoteServiceImpl : RemoteService.Stub() {
 
     private inline fun withVirtualDisplay(action: (Int) -> Unit) {
         if (virtualDisplayMode.get() == DisplayMode.PRIMARY) return
-        val displayId = VirtualDisplayManager.getDisplayId()
+        val displayId = BackgroundDisplay.displayId()
         if (displayId != DefaultDisplayConfig.DISPLAY_NONE) action(displayId)
     }
 
@@ -601,12 +672,14 @@ class RemoteServiceImpl : RemoteService.Stub() {
      */
     private fun cleanup() {
         step("game fps") { GameFpsMonitor.stop() }
-        step("screen size") { ScreenManager.destroy() }
-        step("power") { PowerController.destroy() }
-        // 排在拆屏之前：拆屏要排在卡住的显示调用后面等锁，被退出期限掐掉时断网规则还留在 netd 里，得等下次拉起才放开
-        step("xmsf") { XmsfFirewall.restoreIfNeeded() }
+        RecoveryCoordinator.runEmergencyCleanupUnderLease {
+            step("screen size") { ScreenManager.destroy() }
+            step("power") { PowerController.destroy() }
+            // 排在拆屏之前：拆屏要排在卡住的显示调用后面等锁，被退出期限掐掉时断网规则还留在 netd 里，得等下次拉起才放开
+            step("xmsf") { XmsfFirewall.restoreIfNeeded() }
+        }
         step("primary display") { PrimaryDisplayManager.stop() }
-        step("virtual display") { VirtualDisplayManager.stop() }
+        step("virtual display") { BackgroundDisplay.stop() }
         step("preview") { shutdownPreview() }
     }
 

@@ -1,9 +1,16 @@
 package com.aliothmoon.maafw.privileged
 
 import android.content.Context
+import android.util.Log
 import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.RemoteService
+import com.aliothmoon.maafw.constant.AppPaths
 import com.aliothmoon.maafw.domain.RemoteBackend
+import com.aliothmoon.maafw.log.LogCatalog
+import com.aliothmoon.maafw.log.NativeLogLib
+import com.aliothmoon.maafw.remote.RemoteRuntimePaths
+import com.aliothmoon.maafw.root.RootServiceBootstrapRegistry
+import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
@@ -61,6 +68,13 @@ object RemoteServiceManager : PrivilegedServicePort {
     /** 虚拟屏登记处；[initializeConnectors] 之后才可用 */
     val slots: SlotServiceRegistry get() = SlotRegistryHolder.get()
 
+    /** 特权服务未连上时兜底回捞启动日志用的上下文与后端 */
+    @Volatile
+    private var appContextRef: Context? = null
+
+    @Volatile
+    private var backendProviderRef: (() -> RemoteBackend)? = null
+
     override val activeSlot: StateFlow<Int> get() = slots.activeSlot
 
     override val serviceState: StateFlow<PrivilegedServiceState> get() = active().serviceState
@@ -70,18 +84,48 @@ object RemoteServiceManager : PrivilegedServicePort {
     fun initialize(
         context: Context,
         backendProvider: () -> RemoteBackend,
+        debugModeProvider: () -> Boolean = { false },
     ) {
+        appContextRef = context.applicationContext
+        backendProviderRef = backendProvider
         ServiceBootLogger.init()
         ShizukuManager.initSui(context.packageName)
         RemoteAccessCoordinator.initialize(backendProvider)
+        initializeConnectors(context)
+        // 提权进程是 shell 域，写不了 App 内部文件，日志环直接放外置 debug/logcat/remote
+        val remoteLogDir = File(AppPaths.DEBUG_DIR, LogCatalog.REMOTE.dir)
+        RootServiceBootstrapRegistry.setRemoteLogProvider {
+            runCatching {
+                val fds = LogCatalog.REMOTE.openAppend(remoteLogDir)
+                RootServiceBootstrapRegistry.RemoteLogHandshake(
+                    fds = fds,
+                    maxSegmentBytes = LogCatalog.REMOTE.segmentBytes,
+                    minPriority = if (debugModeProvider()) Log.VERBOSE else Log.WARN,
+                    tzOffsetSec = NativeLogLib.currentTzOffsetSeconds(),
+                )
+            }.onFailure { Timber.w(it, "open remote log ring fds failed") }.getOrNull()
+        }
+    }
+
+    /** 连接器随每路端口自建，这里只保证登记处先于任何 bind 存在 */
+    fun initializeConnectors(context: Context) {
+        appContextRef = context.applicationContext
         SlotRegistryHolder.ensure(context)
     }
 
-    /** 连接器随每路端口自建，这里只保证登记处先于任何 bind 存在，并初始化共用的 logcat 服务 */
-    fun initializeConnectors(context: Context) {
-        SlotRegistryHolder.ensure(context)
-        LogcatServiceManager.initialize(context)
-    }
+    /** 特权服务未连上时，通过当前后端 spawner 兜底回捞最近一次启动日志尾部 */
+    fun readActiveLaunchLogTailFallback(maxBytes: Int = 65_536): Pair<String, String>? = runCatching {
+        val backend = backendProviderRef?.invoke() ?: return@runCatching null
+        val pkg = appContextRef?.packageName ?: return@runCatching null
+        val spawner = when (backend) {
+            RemoteBackend.SHIZUKU -> ShizukuSpawner
+            RemoteBackend.ROOT -> SuSpawner
+        }
+        val fileName = RemoteRuntimePaths.launchLogName(backend)
+        val file = RemoteRuntimePaths.bootLogFile(fileName, pkg)
+        val tail = spawner.readFileTail(file.path, maxBytes) ?: return@runCatching null
+        fileName to tail
+    }.getOrNull()
 
     private fun active(): PrivilegedServicePort = slots.activePort()
 

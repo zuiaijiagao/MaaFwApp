@@ -7,6 +7,7 @@ import android.os.Process
 import com.aliothmoon.maafw.MaaDispatchers
 import com.aliothmoon.maafw.RemoteService
 import com.aliothmoon.maafw.domain.RemoteBackend
+import com.aliothmoon.maafw.root.RootServiceBootstrapRegistry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -116,6 +117,7 @@ class SlotServiceConnection(
                 } catch (e: Exception) {
                     ServiceBootLogger.event("CB_ON_CONNECTED_DEAD", "slot=$slot backend=$backend ${e.message}")
                     Timber.e(e, "RemoteService binder dead on arrival: %s (slot=%d)", backend, slot)
+                    RootServiceBootstrapRegistry.closeHandshakeFdsForBinder(binder)
                     boundBackend = null
                     _state.value = RemoteServiceManager.ServiceState.Error(e)
                     return
@@ -129,6 +131,7 @@ class SlotServiceConnection(
             }
             runCatching { service.heartbeat(Process.myPid()) }
                 .onFailure { Timber.w(it, "heartbeat failed (slot=%d)", slot) }
+            ServiceBootLogger.syncFromRemoteAsync(service)
         }
 
         override fun onDisconnected(backend: RemoteBackend) {
@@ -139,7 +142,7 @@ class SlotServiceConnection(
                 ServiceBootLogger.event("CB_ON_DISCONNECTED", "slot=$slot backend=$backend")
                 Timber.i("RemoteService disconnected: %s (slot=%d)", backend, slot)
                 val wasConnected = _state.value is RemoteServiceManager.ServiceState.Connected
-                clearCurrentBinderLocked()
+                clearCurrentBinderLocked()?.let { RootServiceBootstrapRegistry.closeHandshakeFdsForBinder(it) }
                 boundBackend = null
                 if (wasConnected) {
                     ServiceBootLogger.event("STATE_DIED", "slot=$slot")
@@ -177,6 +180,7 @@ class SlotServiceConnection(
             ServiceBootLogger.event("BINDER_DIED", "slot=$slot")
             Timber.w("RemoteService binder died (slot=%d)", slot)
             clearCurrentBinderLocked()
+            RootServiceBootstrapRegistry.closeHandshakeFdsForBinder(recipient.binder)
             val diedBackend = boundBackend
             boundBackend = null
             noteDeathLocked(diedBackend)
@@ -200,7 +204,7 @@ class SlotServiceConnection(
         ?.let { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }
         ?: "?"
 
-    private fun clearCurrentBinderLocked() {
+    private fun clearCurrentBinderLocked(): IBinder? {
         val binder = currentBinder.getAndSet(null)
         val recipient = currentDeathRecipient
         currentDeathRecipient = null
@@ -211,6 +215,7 @@ class SlotServiceConnection(
                 Timber.w(it, "unlinkToDeath failed (slot=%d)", slot)
             }
         }
+        return binder
     }
 
     override fun bind(force: Boolean) {
