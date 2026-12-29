@@ -5,6 +5,8 @@ import com.aliothmoon.maafw.i18n.UiText
 import com.aliothmoon.maafw.i18n.uiTextFromFramework
 import com.aliothmoon.maafw.i18n.uiTextFromProject
 import com.aliothmoon.maafw.i18n.uiTextOf
+import com.aliothmoon.maafw.maa.MaaStatus
+import com.aliothmoon.maafw.util.int
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -39,6 +41,9 @@ class RunLogComposer {
     /** 当前任务开始的时刻；串行投递，同时只有一个任务在跑，不必按 task_id 建表 */
     private var taskStartedAt: Long? = null
 
+    /** 被停任务的结束回调，等紧随其后的 [RunnerEvent.TaskFinished] 说清是不是外壳叫停的再出行 */
+    private var pendingStop: PendingStop? = null
+
     fun reset() {
         lastKind = null
         lastText = null
@@ -48,11 +53,14 @@ class RunLogComposer {
         resourceStarted = 0
         resourceSucceeded = 0
         taskStartedAt = null
+        pendingStop = null
     }
 
     /** 返回 null 表示这条不展示（认不出的回调、被去重掉的，或洪泛期的 agent 输出） */
     fun compose(event: RunnerEvent, id: Long, atMillis: Long, context: RunLogContext): RunLogEntry? {
         val composed = when (event) {
+            is RunnerEvent.TaskFinished -> stoppedTaskEntry(event, atMillis) ?: return null
+
             is RunnerEvent.Marker -> return null
 
             is RunnerEvent.Log -> Composed(RunLogKind.Info, uiTextFromFramework(event.message))
@@ -208,26 +216,47 @@ class RunLogComposer {
                 )
             }
 
-            TASK_SUCCEEDED -> {
+            // 被停的任务仍走这两个旧消息名（v6.0.0 不发 Tasker.Task.Cancelled），只能看 details 的 status
+            TASK_SUCCEEDED, TASK_FAILED -> {
                 val label = context.taskLabel(details)
-                Composed(
-                    RunLogKind.Success,
-                    withElapsed(uiTextOf(R.string.run_log_task_succeeded, label), atMillis),
-                    task = RunLogTaskMark(RunLogTaskEdge.Succeeded, label),
-                )
-            }
+                when {
+                    details?.int("status") == MaaStatus.CANCELLED -> {
+                        pendingStop = PendingStop(label, event.details)
+                        return null
+                    }
 
-            TASK_FAILED -> {
-                val label = context.taskLabel(details)
-                Composed(
-                    RunLogKind.Error,
-                    withElapsed(uiTextOf(R.string.run_log_task_failed, label), atMillis),
-                    event.details,
-                    RunLogTaskMark(RunLogTaskEdge.Failed, label),
-                )
+                    event.message == TASK_SUCCEEDED -> Composed(
+                        RunLogKind.Success,
+                        withElapsed(uiTextOf(R.string.run_log_task_succeeded, label), atMillis),
+                        task = RunLogTaskMark(RunLogTaskEdge.Succeeded, label),
+                    )
+
+                    else -> Composed(
+                        RunLogKind.Error,
+                        withElapsed(uiTextOf(R.string.run_log_task_failed, label), atMillis),
+                        event.details,
+                        RunLogTaskMark(RunLogTaskEdge.Failed, label),
+                    )
+                }
             }
 
             else -> null
+        }
+    }
+
+    /** 外壳叫停的不打结束标记，分组落成「中断」；agent 自己停的与整轮结局、遥测一样算失败 */
+    private fun stoppedTaskEntry(event: RunnerEvent.TaskFinished, atMillis: Long): Composed? {
+        val stop = pendingStop ?: return null
+        pendingStop = null
+        return if (event.cancelled) {
+            Composed(RunLogKind.Info, withElapsed(uiTextOf(R.string.run_log_task_cancelled, stop.label), atMillis))
+        } else {
+            Composed(
+                RunLogKind.Error,
+                withElapsed(uiTextOf(R.string.run_log_task_failed, stop.label), atMillis),
+                stop.details,
+                RunLogTaskMark(RunLogTaskEdge.Failed, stop.label),
+            )
         }
     }
 
@@ -254,6 +283,8 @@ class RunLogComposer {
         if (recentStderr.isEmpty()) return null
         return recentStderr.joinToString("\n").also { recentStderr.clear() }
     }
+
+    private class PendingStop(val label: String, val details: String)
 
     private data class Composed(
         val kind: RunLogKind,

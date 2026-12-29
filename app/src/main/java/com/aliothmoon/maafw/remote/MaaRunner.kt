@@ -317,18 +317,20 @@ class MaaRunner(
                     // 上面查过之后才叫停的，Tasker 正在停，新任务投不进去
                     val stopped = isStopRequested()
                     notify { onTaskFinished(task.taskName, false, "PostTask rejected", stopped) }
+                    if (lib.MaaTaskerStopping(currentTasker).toInt() != 0) cancelled = true
                     return@forEachIndexed
                 }
+                // 叫停若落在上面的检查与投递之间，空闲 Tasker 已把停止请求跑完，刚投的任务停不下来
+                if (isStopRequested()) lib.MaaTaskerPostStop(currentTasker)
                 val status = lib.MaaTaskerWait(currentTasker, taskId)
                 val success = status == MaaStatus.SUCCEEDED
                 if (!success) anyFailed = true
-                // PostStop 一发，在跑的任务就带着失败从 Wait 返回：外壳叫停的不算任务自己失败。
-                // 只认外壳的 stop，pipeline 经 agent 自己 PostStop 的照旧算失败
-                val stopped = !success && isStopRequested()
+                // agent 自己 PostStop 的同样回 Cancelled，照旧算失败
+                val stopped = status == MaaStatus.CANCELLED && isStopRequested()
                 notify { onTaskFinished(task.taskName, success, statusText(status), stopped) }
 
-                // Stop 之后 Tasker 会把剩余任务直接判失败，这里提前收尾避免刷一串假失败
-                if (lib.MaaTaskerStopping(currentTasker).toInt() != 0) {
+                // 停止请求晚于任务收尾才到时任务不是 Cancelled，但请求跑完前 Tasker 拒收新任务
+                if (status == MaaStatus.CANCELLED || lib.MaaTaskerStopping(currentTasker).toInt() != 0) {
                     cancelled = true
                 }
             }
@@ -362,7 +364,7 @@ class MaaRunner(
         val handle = synchronized(lifecycleLock) { tasker } ?: return
         if (lib.MaaTaskerStopping(handle).toInt() == 0) return
         val since = System.currentTimeMillis()
-        Ln.i("MaaRunner: tasker still stopping, waiting for the running task to exit")
+        Ln.i("MaaRunner: tasker still stopping, waiting for pending stop requests to drain")
         while (lib.MaaTaskerStopping(handle).toInt() != 0) Thread.sleep(TASKER_STOP_POLL_MILLIS)
         Ln.i("MaaRunner: tasker stopped after ${System.currentTimeMillis() - since}ms")
     }
@@ -702,7 +704,6 @@ class MaaRunner(
 
     /**
      * 销毁前必须等任务线程真的退出：框架析构 Tasker 时先拆缓存再 join 线程，还在跑的任务会踩到已析构的锁
-     * 不能靠 MaaTaskerWait：PostStop 一发，在跑的任务就被标成已结束，Wait 立刻返回
      *
      * 登记在它上面的 agent 排在等完之后、销毁之前收：退出前的任务可能还在调 agent
      */
@@ -754,6 +755,7 @@ class MaaRunner(
     private fun statusText(status: Int): String = when (status) {
         MaaStatus.SUCCEEDED -> "succeeded"
         MaaStatus.FAILED -> "failed"
+        MaaStatus.CANCELLED -> "cancelled"
         MaaStatus.RUNNING -> "running"
         MaaStatus.PENDING -> "pending"
         else -> "invalid($status)"

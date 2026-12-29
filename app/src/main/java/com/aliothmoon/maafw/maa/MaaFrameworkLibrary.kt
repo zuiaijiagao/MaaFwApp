@@ -123,7 +123,10 @@ object MaaStatus {
     const val SUCCEEDED = 3000
     const val FAILED = 4000
 
-    fun isDone(status: Int): Boolean = status == SUCCEEDED || status == FAILED
+    /** v6.0 起被停的任务回这个；终态回调仍用 Succeeded / Failed 的消息名，要看 details 的 `status` */
+    const val CANCELLED = 6000
+
+    fun isDone(status: Int): Boolean = status == SUCCEEDED || status == FAILED || status == CANCELLED
 }
 
 /** 本项目用到的 `MaaGlobalOptionEnum` */
@@ -160,6 +163,7 @@ object MaaMsg {
     const val NODE_PIPELINE_NODE_STARTING = "Node.PipelineNode.Starting"
     const val NODE_PIPELINE_NODE_SUCCEEDED = "Node.PipelineNode.Succeeded"
     const val NODE_PIPELINE_NODE_FAILED = "Node.PipelineNode.Failed"
+    const val NODE_PIPELINE_NODE_CANCELLED = "Node.PipelineNode.Cancelled"
 
     const val NODE_ACTION_STARTING = "Node.Action.Starting"
     const val NODE_ACTION_SUCCEEDED = "Node.Action.Succeeded"

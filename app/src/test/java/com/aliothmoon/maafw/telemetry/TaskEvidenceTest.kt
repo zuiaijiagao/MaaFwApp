@@ -101,6 +101,21 @@ class TaskEvidenceTest {
         }
     }
 
+    @Test
+    fun `压缩过的与写到一半的轮转备份都不当日志读`() {
+        before(logDir, "maafw.log", "")
+        val start = start()
+        during(logDir, "maafw.log", "new-log\n")
+        during(logDir, "maafw.bak.2026.12.16-10.00.00.000.log.gz", "\u001f\u008b-binary")
+        during(logDir, "maafw.bak.2026.12.16-10.00.00.000.log.gz.2026.12.16-10.00.05.000.tmp", "\u001f\u008b-half")
+        during(logDir, "maafw.bak.2026.12.16-11.00.00.000.log.tmp", "half-copied\n")
+        during(piRoot, "debug/maafw.bak.2026.12.16-10.00.00.000.log.gz", "\u001f\u008b-binary")
+
+        TaskEvidence.captureEnd(start).use { selection ->
+            assertEquals(listOf("maafw.log"), TaskEvidence.buildLogs(selection).entries.map { it.source })
+        }
+    }
+
     /** agent 的日志在 PI 根下，只收配方点名的；外壳日志树里那几个不相干的目录不进 */
     @Test
     fun `agent 日志按配方收，不相干的目录不走`() {

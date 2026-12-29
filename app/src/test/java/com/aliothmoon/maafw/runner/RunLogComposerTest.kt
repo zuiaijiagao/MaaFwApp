@@ -95,6 +95,56 @@ class RunLogComposerTest {
         )
     }
 
+    @Test
+    fun `a task the shell stopped is reported as stopped once its finish marker arrives`() {
+        compose(RunnerEvent.Callback("Tasker.Task.Starting", """{"entry":"Start"}"""), atMillis = 1_000)
+        assertNull(
+            compose(
+                RunnerEvent.Callback("Tasker.Task.Succeeded", """{"entry":"Start","status":6000,"reason":"cancelled"}"""),
+                atMillis = 4_000,
+            ),
+        )
+        val stopped = compose(RunnerEvent.TaskFinished(0, success = false, cancelled = true), atMillis = 4_000)
+
+        assertEquals(RunLogKind.Info, stopped?.kind)
+        assertNull(stopped?.task)
+        assertEquals(
+            UiText.Resource(
+                R.string.run_log_task_elapsed,
+                listOf(
+                    UiText.Resource(R.string.run_log_task_cancelled, listOf("启动应用")),
+                    UiText.Resource(R.string.run_log_elapsed_s, listOf(3L)),
+                ),
+            ),
+            stopped?.text,
+        )
+    }
+
+    @Test
+    fun `a task the agent stopped stays a failure with its details`() {
+        val details = """{"entry":"Start","status":6000,"reason":"cancelled"}"""
+        assertNull(callback("Tasker.Task.Failed", details))
+        val failed = compose(RunnerEvent.TaskFinished(0, success = false, cancelled = false))
+
+        assertEquals(RunLogKind.Error, failed?.kind)
+        assertEquals(UiText.Resource(R.string.run_log_task_failed, listOf("启动应用")), failed?.text)
+        assertEquals(details, failed?.detail)
+        assertEquals(RunLogTaskMark(RunLogTaskEdge.Failed, "启动应用"), failed?.task)
+    }
+
+    @Test
+    fun `a finish marker without a stopped callback adds no line`() {
+        assertNull(compose(RunnerEvent.TaskFinished(0, success = false, cancelled = true)))
+        callback("Tasker.Task.Succeeded", """{"status":3000}""")
+        assertNull(compose(RunnerEvent.TaskFinished(0, success = true)))
+    }
+
+    @Test
+    fun `terminal statuses other than cancelled keep the message name`() {
+        assertEquals(RunLogKind.Success, callback("Tasker.Task.Succeeded", """{"status":3000}""")?.kind)
+        assertEquals(RunLogKind.Error, callback("Tasker.Task.Failed", """{"status":4000}""")?.kind)
+    }
+
     /** 中途接上的日志没见到开始，宁可不带也不瞎算 */
     @Test
     fun `a finish without its start carries no elapsed time`() {
